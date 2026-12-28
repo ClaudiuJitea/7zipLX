@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=7-Zip: Open in 7zipLX
+Comment=Browse the archive
+Exec=7ziplx %F
+Icon-Name=7ziplx
+Selection=notnone
+Extensions=.7z;.zip;.zipx;.rar;.r00;.tar;.gz;.gzip;.tgz;.tpz;.bz2;.bzip2;.tbz;.tbz2;.xz;.txz;.zst;.tzst;.lzma;.lzma86;.z;.taz;.cab;.iso;.udf;.wim;.swm;.esd;.arj;.lzh;.lha;.cpio;.rpm;.deb;.udeb;.ar;.jar;.xpi;.apk;.xar;.pkg;.dmg;.squashfs;.cramfs;.ova;.001;.z01;
+Quote=double

@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=7-Zip: Show Hashes…
+Comment=CRC32, MD5, SHA-1, SHA-256 and SHA-512
+Exec=7ziplx --hash %F
+Icon-Name=accessories-calculator
+Selection=notnone
+Extensions=any;
+Quote=double

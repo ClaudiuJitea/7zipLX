@@ -22,6 +22,17 @@ namespace {
 
 QFont applicationFont()
 {
+  // The font chosen in the desktop's settings.  The sizes in the style sheet
+  // assume a normal text size, so very large ones are capped.
+  static const QFont desktop = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+  const QString platform = QGuiApplication::platformName();
+  if (platform != QLatin1String("offscreen") && platform != QLatin1String("minimal") &&
+      desktop.pointSizeF() > 0)
+  {
+    QFont font = desktop;
+    font.setPointSizeF(qBound(9.0, desktop.pointSizeF(), 12.0));
+    return font;
+  }
   const QStringList families = QFontDatabase::families();
   const QStringList preferred = {
       QStringLiteral("Inter"),
@@ -58,6 +69,36 @@ QPalette darkPalette()
   p.setColor(QPalette::Disabled, QPalette::WindowText, QColor("#737880"));
   p.setColor(QPalette::Disabled, QPalette::Base, QColor("#202126"));
   p.setColor(QPalette::Disabled, QPalette::Button, QColor("#242529"));
+  return p;
+}
+
+// QStyle::standardPalette() follows the desktop since Qt 6.5, so it would be
+// dark when the light theme is chosen on a dark desktop.
+QPalette lightPalette()
+{
+  QPalette p;
+  p.setColor(QPalette::Window, QColor("#f7f8fa"));
+  p.setColor(QPalette::WindowText, QColor("#20242a"));
+  p.setColor(QPalette::Base, QColor("#ffffff"));
+  p.setColor(QPalette::AlternateBase, QColor("#f0f2f5"));
+  p.setColor(QPalette::ToolTipBase, QColor("#ffffff"));
+  p.setColor(QPalette::ToolTipText, QColor("#20242a"));
+  p.setColor(QPalette::Text, QColor("#20242a"));
+  p.setColor(QPalette::Button, QColor("#eef1f5"));
+  p.setColor(QPalette::ButtonText, QColor("#20242a"));
+  p.setColor(QPalette::BrightText, QColor("#ffffff"));
+  p.setColor(QPalette::Light, QColor("#ffffff"));
+  p.setColor(QPalette::Midlight, QColor("#f0f2f5"));
+  p.setColor(QPalette::Mid, QColor("#c9d1dc"));
+  p.setColor(QPalette::Dark, QColor("#9aa7b8"));
+  p.setColor(QPalette::Shadow, QColor("#6f7b8a"));
+  p.setColor(QPalette::Link, QColor("#2f6fc4"));
+  p.setColor(QPalette::Highlight, QColor("#2f6fc4"));
+  p.setColor(QPalette::HighlightedText, QColor("#ffffff"));
+  p.setColor(QPalette::PlaceholderText, QColor("#7a818c"));
+  p.setColor(QPalette::Disabled, QPalette::Text, QColor("#9aa1ab"));
+  p.setColor(QPalette::Disabled, QPalette::ButtonText, QColor("#9aa1ab"));
+  p.setColor(QPalette::Disabled, QPalette::WindowText, QColor("#9aa1ab"));
   return p;
 }
 
@@ -166,7 +207,7 @@ void apply(QApplication &app, Mode mode)
   const bool dark = mode == Mode::Dark || (mode == Mode::System && systemDark);
   app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
   app.setFont(applicationFont());
-  app.setPalette(dark ? darkPalette() : app.style()->standardPalette());
+  app.setPalette(dark ? darkPalette() : lightPalette());
   app.setStyleSheet(styleSheet(dark));
   static bool watcherInstalled = false;
   if (!watcherInstalled)
@@ -246,6 +287,10 @@ QLabel {
   background: transparent;
   qproperty-indent: 0;
 }
+QCheckBox, QRadioButton, QWidget#plainContainer, QScrollArea#plainContainer,
+QScrollArea#plainContainer > QWidget > QWidget {
+  background: transparent;
+}
 QLabel#dialogHeading {
   font-size: 15pt;
   font-weight: 600;
@@ -263,11 +308,46 @@ QLabel#dialogInfo {
   padding: 8px 11px;
   color: #b7bfc9;
 }
+QLabel#dialogProblem {
+  color: #ff9d94;
+}
+QLabel#hashVerdict {
+  color: #969eaa;
+}
+QLabel#hashVerdict[state="good"] {
+  color: #79d8a0;
+  font-weight: 600;
+}
+QLabel#hashVerdict[state="bad"] {
+  color: #ff9d94;
+  font-weight: 600;
+}
+QPlainTextEdit#hashText {
+  font-family: monospace;
+}
+QToolButton#dialogDisclosure {
+  color: #aab2bd;
+  padding: 5px 8px 5px 2px;
+}
+QToolButton#dialogDisclosure:checked {
+  background: transparent;
+  border-color: transparent;
+  color: #e6e7e9;
+}
 QLabel#messageHeading {
   font-size: 13pt;
   font-weight: 600;
   color: #f1f3f5;
   padding-bottom: 2px;
+}
+QLabel#messageHeading[kind="error"] {
+  color: #ff9d94;
+}
+QLabel#messageHeading[kind="warning"] {
+  color: #f0c674;
+}
+QLabel#messageHeading[kind="question"] {
+  color: #9dc1ff;
 }
 QLabel#messageText {
   color: #d9dde3;
@@ -653,7 +733,7 @@ QGroupBox::title {
   left: 12px;
   padding: 0 6px;
   color: #aab2bd;
-  background: #1b1c20;
+  background: #1e2024;
 }
 QProgressBar {
   background: #23252a;
@@ -672,6 +752,9 @@ QTabWidget::pane {
   border-radius: 10px;
   top: -1px;
   background: #1e2024;
+}
+QTabBar {
+  background: transparent;
 }
 QTabBar::tab {
   background: transparent;
@@ -778,7 +861,9 @@ static QString lightStyleSheet()
       {QStringLiteral("#9aa0a8"), QStringLiteral("#5f6773")},
       {QStringLiteral("#9aa2ad"), QStringLiteral("#5f6773")},
       {QStringLiteral("#9ba3ae"), QStringLiteral("#5f6773")},
+      {QStringLiteral("#9dc1ff"), QStringLiteral("#2560ad")},
       {QStringLiteral("#aab0b9"), QStringLiteral("#4a525d")},
+      {QStringLiteral("#f0c674"), QStringLiteral("#8a5a00")},
       {QStringLiteral("#aab2bd"), QStringLiteral("#5f6773")},
       {QStringLiteral("#b7bfc9"), QStringLiteral("#3a424d")},
       {QStringLiteral("#cfd4dc"), QStringLiteral("#2f353d")},
@@ -788,6 +873,8 @@ static QString lightStyleSheet()
       {QStringLiteral("#dfe5ec"), QStringLiteral("#2f353d")},
       {QStringLiteral("#e6e7e9"), QStringLiteral("#20242a")},
       {QStringLiteral("#f1f3f5"), QStringLiteral("#11151a")},
+      {QStringLiteral("#ff9d94"), QStringLiteral("#b3261e")},
+      {QStringLiteral("#79d8a0"), QStringLiteral("#1b7f3b")},
   };
   QString css = darkStyleSheet();
   for (auto it = colors.constBegin(); it != colors.constEnd(); ++it)
@@ -799,7 +886,7 @@ QTabBar::tab:selected, QPushButton:default, QPushButton:default:hover {
   color: #ffffff;
 }
 QPushButton:default:hover { background: #2560ad; }
-QToolBar#mainToolbar QToolButton:checked { color: #20242a; }
+QToolBar#mainToolbar QToolButton:checked, QToolButton#dialogDisclosure:checked { color: #20242a; }
 )QSS");
   return css;
 }

@@ -1,6 +1,14 @@
 #include "ProgressState.h"
 
 #include <QMutexLocker>
+#include <QThread>
+
+bool ProgressState::isCanceled() const
+{
+  while (m_paused.load(std::memory_order_relaxed) && !m_canceled.load(std::memory_order_relaxed))
+    QThread::msleep(50);
+  return m_canceled.load(std::memory_order_relaxed);
+}
 
 void ProgressState::setTitle(const QString &title)
 {

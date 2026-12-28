@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Show Hashes…
+Tooltip=CRC32, MD5, SHA-1, SHA-256 and SHA-512
+Icon=accessories-calculator
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --hash %F
+Schemes=file;

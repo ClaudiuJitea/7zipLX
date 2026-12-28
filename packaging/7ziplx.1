@@ -1,4 +1,4 @@
-.TH 7ZIPLX 1 "2026-11-24" "7zipLX 0.5.3" "User Commands"
+.TH 7ZIPLX 1 "2026-12-28" "7zipLX 0.6.0" "User Commands"
 .SH NAME
 7ziplx \- native Linux GUI for the 7-Zip archive engine
 .SH SYNOPSIS
@@ -10,9 +10,10 @@ is a single-pane archive manager with an optional second pane (F9), built with
 Qt 6. It uses the portable 7-Zip engine for archive formats, compression,
 extraction, testing, hashing and archive editing.
 .PP
-When
-.I archive
-is given, it is opened in the active panel after startup.
+An archive or folder given as
+.I path
+is opened after startup; a second one goes into the second panel. The options
+below do one job on the given paths and exit without opening the main window.
 .SH OPTIONS
 .TP
 .B \-\-help
@@ -24,6 +25,10 @@ Show the application version.
 .B \-\-extract-here
 Extract each archive into the folder that contains it, then exit without
 opening the main window.
+.TP
+.B \-\-extract-smart
+The same, but in a new folder when an archive holds several items, so that they
+do not get mixed with other files.
 .TP
 .B \-\-extract-to-folder
 Extract each archive into a new folder named after it (\fIphotos.tar.gz\fR
@@ -43,11 +48,12 @@ Add all inputs to one archive next to them, named after the single input or,
 for several inputs, after their folder.  An existing archive is updated after
 asking.
 .TP
-.BI \-\-format " 7z|zip"
-Archive format for \fB\-\-compress\fR (default 7z).
+.BI \-\-format " format"
+Archive format for \fB\-\-compress\fR: 7z (default), zip, tar.gz, tar.xz,
+tar.bz2, tar, wim, gz, xz or bz2.
 .TP
 .BI \-\-compress-to " archive"
-Add all inputs to \fIarchive\fR.
+Add all inputs to \fIarchive\fR, whose name decides the format.
 .TP
 .B \-\-add
 Show the Add to Archive dialog for the inputs.
@@ -55,19 +61,36 @@ Show the Add to Archive dialog for the inputs.
 .B \-\-overwrite
 Replace an existing archive instead of adding to it.
 .TP
+.B \-\-hash
+Show the CRC32, MD5, SHA-1, SHA-256 and SHA-512 of the inputs.
+.TP
+.BI \-\-checksum " method"
+Write a checksum list for the inputs next to them, in the format of
+.BR sha256sum (1).
+\fImethod\fR is sha256, sha512, sha1 or md5.
+.TP
+.B \-\-verify
+Check the files named in the given checksum lists.
+.TP
 .B \-\-install-menus
-Add the 7zipLX actions to the GNOME desktop and Files \fBScripts\fR menu
-(\fI~/.local/share/nautilus/scripts/7zipLX\fR) and exit.
+Add the 7zipLX actions to the right-click menu of every file manager on this
+computer (GNOME Files, Dolphin, Nemo, Caja, Thunar, PCManFM) for the current
+user, and exit. Actions of your own are kept.
 .TP
 .B \-\-remove-menus
 Remove those actions and exit.
+.SH EXIT STATUS
+0 on success, 1 when something failed or damaged data was found, 2 for wrong
+input, 130 when canceled.
 .SH FILES
 .TP
 .I ~/.config/7zipLX/7zipLX.conf
 Persisted window, panel and tool settings.
 .TP
-.I /usr/share/nautilus-python/extensions/7ziplx.py
-The 7-Zip submenu of GNOME Files (needs python3-nautilus).
+.I /usr/lib/*/nautilus/extensions-4/lib7ziplx-nautilus.so
+The 7-Zip submenu of GNOME Files. Where it was not built,
+\fI/usr/share/nautilus-python/extensions/7ziplx.py\fR takes its place and needs
+python3-nautilus.
 .TP
 .I /usr/share/7ziplx/translations
 Optional compiled Qt translation catalogs.

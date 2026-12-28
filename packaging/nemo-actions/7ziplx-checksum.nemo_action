@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=7-Zip: Create SHA-256 Checksum File
+Comment=Write a checksum list that sha256sum can verify
+Exec=7ziplx --checksum sha256 %F
+Icon-Name=document-new
+Selection=notnone
+Extensions=any;
+Quote=double

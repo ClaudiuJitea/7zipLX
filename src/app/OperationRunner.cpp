@@ -1,5 +1,7 @@
 #include "OperationRunner.h"
 
+#include "DesktopServices.h"
+
 #include "backend/ProgressState.h"
 #include "backend/PromptDispatcher.h"
 #include "ui/dialogs/ProgressDialog.h"
@@ -65,7 +67,16 @@ OperationResult OperationRunner::run(const QString &title, const OperationFn &fn
   if (!thread.isFinished())
   {
     dialog.show();
+    QTimer launcher;
+    QObject::connect(&launcher, &QTimer::timeout, &launcher, [&state] {
+      const ProgressSnapshot s = state.snapshot();
+      if (s.bytesTotal)
+        DesktopServices::setLauncherProgress(double(s.bytesDone) / double(s.bytesTotal));
+    });
+    launcher.start(500);
     loop.exec();
+    launcher.stop();
+    DesktopServices::setLauncherProgress(-1.0);
     dialog.hide();
   }
   thread.wait();

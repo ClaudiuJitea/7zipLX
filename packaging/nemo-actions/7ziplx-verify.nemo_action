@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=7-Zip: Verify Checksums
+Comment=Check the files in the list for changes
+Exec=7ziplx --verify %F
+Icon-Name=dialog-ok
+Selection=notnone
+Extensions=.sha256;.sha512;.sha1;.md5;sha256sums;sha512sums;sha1sums;md5sums;
+Quote=double

@@ -1,33 +1,41 @@
 #include "CommandLine.h"
 
+#include "DesktopServices.h"
 #include "OperationRunner.h"
-#include "backend/ArchiveSession.h"
 #include "backend/ArchiveTypes.h"
+#include "backend/ChecksumFile.h"
 #include "backend/CompressOperation.h"
+#include "backend/ExtractArchive.h"
+#include "backend/HashOperation.h"
 #include "backend/MessageDialog.h"
 #include "backend/ProgressState.h"
 #include "backend/PromptDispatcher.h"
-#include "backend/SevenZipEngine.h"
 #include "ui/dialogs/CompressDialog.h"
 #include "ui/dialogs/ExtractDialog.h"
+#include "ui/dialogs/HashResultDialog.h"
 
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
-#include <QFile>
+#include <QElapsedTimer>
 #include <QFileInfo>
+#include <QSettings>
 
 namespace {
 
-QString tr(const char *text)
+// Longer jobs announce that they are done; the user has usually switched to
+// something else by then.
+constexpr qint64 kNotifyAfterMs = 4000;
+
+QString tr(const char *text, int n = -1)
 {
-  return QCoreApplication::translate("CommandLine", text);
+  return QCoreApplication::translate("CommandLine", text, nullptr, n);
 }
 
 int exitCode(const OperationResult &result)
 {
   if (result.ok)
-    return 0;
+    return result.errors == 0 ? 0 : 1;
   return result.canceled ? 130 : 1;
 }
 
@@ -35,6 +43,29 @@ void showFailure(const QString &title, const OperationResult &result)
 {
   if (!result.ok && !result.canceled && !result.error.isEmpty())
     MessageDialog::show(nullptr, title, title, result.error, MessageDialog::Kind::Error);
+}
+
+void showWarnings(const QString &title, const OperationResult &result)
+{
+  if (result.ok && !result.messages.isEmpty())
+    MessageDialog::show(nullptr, title, title, summarizeMessages(result.messages),
+                        MessageDialog::Kind::Warning);
+}
+
+// Runs a job and announces a long one that succeeded.  done is only called
+// for the notification text.
+OperationResult runJob(PromptDispatcher *prompts, const QString &title,
+                       const OperationRunner::OperationFn &fn,
+                       const std::function<QString(const OperationResult &)> &done = {})
+{
+  QElapsedTimer timer;
+  timer.start();
+  OperationRunner runner(nullptr, prompts);
+  const OperationResult result = runner.run(title, fn);
+  if (done && result.ok && result.messages.isEmpty() && timer.elapsed() >= kNotifyAfterMs &&
+      QSettings().value(QStringLiteral("integration/notifications"), true).toBool())
+    DesktopServices::notify(title, done(result));
+  return result;
 }
 
 // Returns the absolute paths, or an empty list after reporting what is missing.
@@ -67,64 +98,43 @@ QStringList existingInputs(const QStringList &paths, const QString &what)
   return out;
 }
 
-QString formatForArchive(const QString &archive)
+int runCompress(const QStringList &inputs, const CreateArchiveOptions &options, PromptDispatcher *prompts)
 {
-  const QString name = QFileInfo(archive).fileName().toLower();
-  const QString suffix = QFileInfo(archive).suffix().toLower();
-  if (suffix == QLatin1String("zip")) return QStringLiteral("zip");
-  if (suffix == QLatin1String("tar")) return QStringLiteral("tar");
-  if (suffix == QLatin1String("wim")) return QStringLiteral("wim");
-  if (suffix == QLatin1String("gz") || suffix == QLatin1String("tgz")) return QStringLiteral("gzip");
-  if (suffix == QLatin1String("bz2") || suffix == QLatin1String("tbz2")) return QStringLiteral("bzip2");
-  if (suffix == QLatin1String("xz") || suffix == QLatin1String("txz")) return QStringLiteral("xz");
-  if (suffix == QLatin1String("zst") || suffix == QLatin1String("tzst")) return QStringLiteral("zstd");
-  Q_UNUSED(name)
-  return QStringLiteral("7z");
+  const QString name = QFileInfo(options.archivePath).fileName();
+  const OperationResult result = runJob(
+      prompts, tr("Compressing to %1").arg(name),
+      [inputs, options](ProgressState *state, PromptDispatcher *p) {
+        return createArchive(inputs, options, state, p);
+      },
+      [name](const OperationResult &) { return tr("%1 is ready.").arg(name); });
+  showFailure(tr("Compression failed"), result);
+  showWarnings(tr("Some items were not added"), result);
+  return exitCode(result);
 }
 
-int runCompress(const QStringList &inputs, const QString &archive, bool overwrite,
-                PromptDispatcher *prompts)
+int runCompressByName(const QStringList &inputs, const QString &archive, bool overwrite,
+                      PromptDispatcher *prompts)
 {
-  for (const QString &input : inputs)
+  const ArchiveKind kind = archiveKindForFileName(archive);
+  if (!kind.isValid())
   {
-    if (QFileInfo(input).absoluteFilePath() == QFileInfo(archive).absoluteFilePath())
-    {
-      MessageDialog::show(nullptr, QStringLiteral("7zipLX"), tr("Invalid output"),
-                          tr("The archive would overwrite one of its inputs:\n%1").arg(archive),
-                          MessageDialog::Kind::Error);
-      return 2;
-    }
+    MessageDialog::show(nullptr, QStringLiteral("7zipLX"), tr("Unknown archive format"),
+                        tr("7zipLX cannot create \"%1\". Use a name ending in .7z, .zip, .tar.gz, .tar.xz, "
+                           ".tar.bz2, .tar or .wim.").arg(QFileInfo(archive).fileName()),
+                        MessageDialog::Kind::Error);
+    return 2;
   }
-  if (QFileInfo::exists(archive))
-  {
-    if (overwrite)
-    {
-      if (!QFile::remove(archive))
-      {
-        MessageDialog::show(nullptr, QStringLiteral("7zipLX"), tr("Cannot replace archive"),
-                            archive, MessageDialog::Kind::Error);
-        return 1;
-      }
-    }
-    else if (!prompts->confirm(tr("Update archive"),
-                               tr("%1 already exists.\nAdd the selected item(s) to it?")
-                                   .arg(QFileInfo(archive).fileName())))
-    {
-      return 130;
-    }
-  }
-  CompressOptions options;
+  if (QFileInfo::exists(archive) && !overwrite &&
+      !prompts->confirm(tr("Update archive"),
+                        tr("%1 already exists.\nAdd the selected item(s) to it?")
+                            .arg(QFileInfo(archive).fileName())))
+    return 130;
+  CreateArchiveOptions options;
   options.archivePath = archive;
-  options.formatIndex = SevenZipEngine::instance().formatIndex(formatForArchive(archive));
-  options.level = 5;
-  OperationRunner runner(nullptr, prompts);
-  const OperationResult result = runner.run(
-      tr("Compressing to %1").arg(QFileInfo(archive).fileName()),
-      [inputs, options](ProgressState *state, PromptDispatcher *p) {
-        return compressFiles(inputs, options, state, p);
-      });
-  showFailure(tr("Compression failed"), result);
-  return exitCode(result);
+  options.replaceExisting = overwrite;
+  options.storeSymlinks = shouldStoreSymlinks(inputs);
+  applyArchiveKind(options, kind);
+  return runCompress(inputs, options, prompts);
 }
 
 } // namespace
@@ -138,77 +148,52 @@ int extract(const QStringList &archivePaths, ExtractMode mode, const QString &di
   if (archives.isEmpty())
     return 2;
 
-  ExtractOptions base;
-  base.pathMode = 0;
-  base.overwriteMode = 0;
-  if (mode == ExtractMode::Directory)
-    base.outputDir = QFileInfo(directory).absoluteFilePath();
-  if (mode == ExtractMode::Ask)
+  ArchiveExtractOptions options;
+  bool openFolder = false;
+  switch (mode)
   {
-    ExtractDialog dialog;
-    dialog.setArchivePath(archives.size() == 1
-        ? archives.first()
-        : tr("%1 archives").arg(archives.size()));
-    const QString parent = QFileInfo(archives.first()).absolutePath();
-    dialog.setDefaultOutputDir(archives.size() == 1
-        ? parent + QLatin1Char('/') + archiveFolderName(archives.first())
-        : parent);
-    if (dialog.exec() != QDialog::Accepted)
-      return 130;
-    base = dialog.options();
+    case ExtractMode::Directory:
+      options.outputDir = QFileInfo(directory).absoluteFilePath();
+      break;
+    case ExtractMode::Here:
+      options.besideArchive = true;
+      break;
+    case ExtractMode::Smart:
+      options.besideArchive = true;
+      options.smartFolder = true;
+      break;
+    case ExtractMode::ToFolder:
+      options.besideArchive = true;
+      options.namedFolder = true;
+      break;
+    case ExtractMode::Ask:
+    {
+      ExtractDialog dialog;
+      dialog.setArchives(archives);
+      if (dialog.exec() != QDialog::Accepted)
+        return 130;
+      options = dialog.options();
+      openFolder = dialog.openFolderWhenDone();
+      break;
+    }
   }
 
-  OperationRunner runner(nullptr, prompts);
-  const OperationResult result = runner.run(
-      tr("Extracting"), [archives, base, mode](ProgressState *state, PromptDispatcher *p) {
-        OperationResult total;
-        total.ok = true;
-        QStringList errors;
-        for (const QString &archive : archives)
-        {
-          if (state && state->isCanceled())
-          {
-            total.ok = false;
-            total.canceled = true;
-            break;
-          }
-          ArchiveSession session;
-          QString error;
-          if (!session.open(archive, QString(), state, p, &error, base.password))
-          {
-            total.ok = false;
-            errors << QFileInfo(archive).fileName() + QStringLiteral(": ") + error;
-            continue;
-          }
-          ExtractOptions options = base;
-          const QString parent = QFileInfo(archive).absolutePath();
-          if (mode == ExtractMode::Here)
-            options.outputDir = parent;
-          else if (mode == ExtractMode::ToFolder)
-            options.outputDir = parent + QLatin1Char('/') + archiveFolderName(archive);
-          if (options.password.isEmpty())
-            options.password = session.password();
-          const OperationResult one = session.extract({}, options, state, p);
-          session.close();
-          total.files += one.files;
-          total.folders += one.folders;
-          total.messages += one.messages;
-          if (one.canceled)
-          {
-            total.ok = false;
-            total.canceled = true;
-            break;
-          }
-          if (!one.ok)
-          {
-            total.ok = false;
-            errors << QFileInfo(archive).fileName() + QStringLiteral(": ") + one.error;
-          }
-        }
-        total.error = errors.join(QLatin1Char('\n'));
-        return total;
+  QStringList destinations;
+  const QString title = archives.size() == 1
+      ? tr("Extracting %1").arg(QFileInfo(archives.first()).fileName())
+      : tr("Extracting %n archive(s)", int(archives.size()));
+  const OperationResult result = runJob(
+      prompts, title,
+      [archives, options, &destinations](ProgressState *state, PromptDispatcher *p) {
+        return extractArchiveFiles(archives, options, state, p, &destinations);
+      },
+      [&destinations](const OperationResult &done) {
+        return tr("%1 file(s) extracted to %2").arg(done.files).arg(destinations.value(0));
       });
   showFailure(tr("Extraction failed"), result);
+  showWarnings(tr("Extracted with warnings"), result);
+  if (openFolder && result.ok && !destinations.isEmpty())
+    DesktopServices::openFolder(destinations.first());
   return exitCode(result);
 }
 
@@ -217,42 +202,9 @@ int test(const QStringList &archivePaths, PromptDispatcher *prompts)
   const QStringList archives = existingInputs(archivePaths, tr("Select one or more archives to test."));
   if (archives.isEmpty())
     return 2;
-  OperationRunner runner(nullptr, prompts);
-  const OperationResult result = runner.run(
-      tr("Testing"), [archives](ProgressState *state, PromptDispatcher *p) {
-        OperationResult total;
-        total.ok = true;
-        QStringList errors;
-        for (const QString &archive : archives)
-        {
-          ArchiveSession session;
-          QString error;
-          if (!session.open(archive, QString(), state, p, &error))
-          {
-            total.ok = false;
-            errors << QFileInfo(archive).fileName() + QStringLiteral(": ") + error;
-            continue;
-          }
-          ExtractOptions options;
-          options.testMode = true;
-          options.password = session.password();
-          const OperationResult one = session.extract({}, options, state, p);
-          session.close();
-          total.files += one.files;
-          if (one.canceled)
-          {
-            total.ok = false;
-            total.canceled = true;
-            break;
-          }
-          if (!one.ok)
-          {
-            total.ok = false;
-            errors << QFileInfo(archive).fileName() + QStringLiteral(": ") + one.error;
-          }
-        }
-        total.error = errors.join(QLatin1Char('\n'));
-        return total;
+  const OperationResult result = runJob(
+      prompts, tr("Testing"), [archives](ProgressState *state, PromptDispatcher *p) {
+        return testArchiveFiles(archives, state, p);
       });
   if (result.ok)
   {
@@ -273,13 +225,13 @@ int compressQuick(const QStringList &paths, const QString &format, bool overwrit
   const QStringList inputs = existingInputs(paths, tr("Select the files or folders to compress."));
   if (inputs.isEmpty())
     return 2;
-  const QString ext = format.compare(QLatin1String("zip"), Qt::CaseInsensitive) == 0
-      ? QStringLiteral("zip") : QStringLiteral("7z");
+  const ArchiveKind kind = archiveKindForExtension(format);
   // Inputs from a file manager share one folder; name the archive like the
   // in-app action would for that folder.
   const QString folder = QFileInfo(inputs.first()).absolutePath();
-  const QuickArchiveTarget target = quickArchiveTarget(inputs, folder, ext);
-  return runCompress(target.inputs, target.archivePath, overwrite, prompts);
+  const QuickArchiveTarget target =
+      quickArchiveTarget(inputs, folder, kind.isValid() ? kind.extension : format.toLower());
+  return runCompressByName(target.inputs, target.archivePath, overwrite, prompts);
 }
 
 int compressTo(const QStringList &paths, const QString &archive, bool overwrite,
@@ -288,7 +240,7 @@ int compressTo(const QStringList &paths, const QString &archive, bool overwrite,
   const QStringList inputs = existingInputs(paths, tr("Select the files or folders to compress."));
   if (inputs.isEmpty())
     return 2;
-  return runCompress(inputs, QFileInfo(archive).absoluteFilePath(), overwrite, prompts);
+  return runCompressByName(inputs, QFileInfo(archive).absoluteFilePath(), overwrite, prompts);
 }
 
 int compressAsk(const QStringList &paths, PromptDispatcher *prompts)
@@ -299,25 +251,81 @@ int compressAsk(const QStringList &paths, PromptDispatcher *prompts)
   CompressDialog dialog(inputs, QFileInfo(inputs.first()).absolutePath());
   if (dialog.exec() != QDialog::Accepted)
     return 130;
-  const CompressOptions options = dialog.options();
-  for (const QString &input : inputs)
-  {
-    if (QFileInfo(input).absoluteFilePath() == QFileInfo(options.archivePath).absoluteFilePath())
-    {
-      MessageDialog::show(nullptr, QStringLiteral("7zipLX"), tr("Invalid output"),
-                          tr("The archive would overwrite one of its inputs:\n%1").arg(options.archivePath),
-                          MessageDialog::Kind::Error);
-      return 2;
-    }
-  }
-  OperationRunner runner(nullptr, prompts);
-  const OperationResult result = runner.run(
-      tr("Compressing to %1").arg(QFileInfo(options.archivePath).fileName()),
-      [inputs, options](ProgressState *state, PromptDispatcher *p) {
-        return compressFiles(inputs, options, state, p);
+  return runCompress(inputs, dialog.options(), prompts);
+}
+
+int hash(const QStringList &paths, PromptDispatcher *prompts)
+{
+  const QStringList inputs = existingInputs(paths, tr("Select the files or folders to hash."));
+  if (inputs.isEmpty())
+    return 2;
+  HashOptions options;
+  options.methods = HashResultDialog::commonMethods();
+  const OperationResult result = runJob(
+      prompts, tr("Hashing"), [inputs, options](ProgressState *state, PromptDispatcher *p) {
+        return hashFiles(inputs, options, state, p).operation;
       });
-  showFailure(tr("Compression failed"), result);
+  showFailure(tr("Hashing failed"), result);
+  if (result.ok)
+  {
+    const QString what = inputs.size() == 1 ? QFileInfo(inputs.first()).fileName()
+                                            : tr("%n item(s)", int(inputs.size()));
+    HashResultDialog dialog(tr("Hashes of %1").arg(what), result.details + result.messages);
+    dialog.exec();
+  }
   return exitCode(result);
+}
+
+int createChecksums(const QStringList &paths, const QString &method, PromptDispatcher *prompts)
+{
+  const QStringList inputs = existingInputs(paths, tr("Select the files or folders to list."));
+  if (inputs.isEmpty())
+    return 2;
+  const QString name = method.toUpper().remove(QLatin1Char('-'));
+  if (!checksumMethods().contains(name))
+  {
+    MessageDialog::show(nullptr, QStringLiteral("7zipLX"), tr("Unknown checksum method"),
+                        tr("Use one of: %1").arg(checksumMethods().join(QStringLiteral(", "))),
+                        MessageDialog::Kind::Error);
+    return 2;
+  }
+  const QString output = checksumFilePath(inputs, name);
+  if (QFileInfo::exists(output) &&
+      !prompts->confirm(tr("Replace checksum file"),
+                        tr("%1 already exists.\nReplace it?").arg(QFileInfo(output).fileName())))
+    return 130;
+  const OperationResult result = runJob(
+      prompts, tr("Creating checksums"),
+      [inputs, name, output](ProgressState *state, PromptDispatcher *) {
+        return createChecksumFile(inputs, name, output, state);
+      },
+      [output](const OperationResult &) { return tr("%1 is ready.").arg(QFileInfo(output).fileName()); });
+  showFailure(tr("Checksum file not created"), result);
+  showWarnings(tr("Some items were not listed"), result);
+  return exitCode(result);
+}
+
+int verifyChecksums(const QStringList &paths, PromptDispatcher *prompts)
+{
+  const QStringList lists = existingInputs(paths, tr("Select one or more checksum files."));
+  if (lists.isEmpty())
+    return 2;
+  int code = 0;
+  for (const QString &list : lists)
+  {
+    QVector<ChecksumEntry> entries;
+    const OperationResult result = runJob(
+        prompts, tr("Verifying %1").arg(QFileInfo(list).fileName()),
+        [list, &entries](ProgressState *state, PromptDispatcher *) {
+          return verifyChecksumFile(list, &entries, state);
+        });
+    if (result.canceled)
+      return 130;
+    if (!result.ok)
+      code = 1;
+    HashResultDialog::showVerification(nullptr, list, entries, result);
+  }
+  return code;
 }
 
 } // namespace CommandLine

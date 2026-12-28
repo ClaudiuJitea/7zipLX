@@ -13,11 +13,16 @@ with an archive argument always opens in single-pane mode.
 
 ## Panels
 
-- Type a path in the local path bar and press Enter.
+- Type a path in the path bar (`Ctrl+L`) and press Enter. Folders are completed
+  while you type; `~`, relative paths and archives work too, and the list keeps
+  the places you visited.
+- `Alt+Left` / `Alt+Right` (or the side buttons of the mouse) go back and forward.
+- Click a column header to sort, also inside archives.
 - Double-click a folder to enter it.
 - Double-click an archive file to browse it.
-- `Backspace` goes up one level; at an archive root, close the archive with `Ctrl+W`.
-- `View > Computer` shows mounted filesystems and the home folder.
+- `Backspace` goes up one level; from the top of an archive it returns to the
+  folder with the archive selected, and so does `Ctrl+W`.
+- `View > Computer` (`Alt+Home`) shows your folders and the mounted drives.
 - `View > Two Panels` (`F9`) toggles the second pane. The choice is remembered
   with the window geometry and panel paths.
 - Large local folders are scanned off the GUI thread and filled into the list in
@@ -26,15 +31,29 @@ with an archive argument always opens in single-pane mode.
 
 ## Right-click menus
 
-Right-click any panel item for a 7-Zip File Manager-style context menu. The local-files menu includes the **7-Zip** submenu (open/extract/test an archive, add files to an archive, or create a `.7z`/`.zip` beside the selection), Open Inside variants, View/Edit, file operations, CRC/hash methods, split/combine, properties and link creation. The archive panel menu adds extraction and testing, comment editing, archive-item hashing and folder creation. Use **Select All** / **Invert Selection** to act on several items at once.
+Right-click any panel item for a 7-Zip File Manager-style context menu. The local-files menu includes the **7-Zip** submenu (open/extract/test an archive, add files to an archive, create a `.7z`/`.zip`/`.tar.gz` beside the selection, write or verify a checksum file), Open Inside variants, View/Edit, file operations, CRC/hash methods, split/combine, properties and link creation. The archive panel menu adds extraction and testing, comment editing, archive-item hashing and folder creation. Use **Select All** / **Invert Selection** to act on several items at once.
 
 Screenshots: [`two-panes.png`](screenshots/two-panes.png), [`workflows.png`](screenshots/workflows.png) and [`writeback.png`](screenshots/writeback.png).
 
 ## Archives
 
 - **Open Archive** (`Ctrl+O`) opens an archive in the active panel.
-- **Extract** (`Ctrl+E`) extracts selected items, or everything when nothing is selected.
+- `File > Open Recent` lists the last archives.
+- **Extract** (`Ctrl+E`) extracts selected items, or everything when nothing is
+  selected. In a folder it works on the selected archives.
+- **Extract Here** (`Ctrl+Shift+E`) needs no dialog. The *Smart Folder* variant
+  creates a folder only when the archive holds more than one item, and *Extract
+  to Folder* always does.
+- The Extract dialog can also put every archive into a folder of its own, open
+  the folder afterwards, and move the archives to the trash when all went well.
+- Compressed tar archives (`.tar.gz`, `.tar.xz`, `.tar.zst`, ...) open and
+  extract in one step.
+- Symbolic links inside a folder are stored as links; *More options* in the Add
+  dialog can store copies of what they point to instead. On extraction, links
+  that lead out of the destination folder are refused.
 - **Test Archive** (`Ctrl+T`) reads and verifies the archive.
+- **Archive Information** (`Ctrl+Shift+I`) shows format, method, totals, ratio
+  and problems.
 - **Add to Archive** (`Alt+A`) creates an archive from selected local files/folders.
 - Drag local files onto an archive panel to add them.
 - Drag files out of an archive panel to the local panel to extract them.
@@ -100,9 +119,17 @@ With two archive panels open, `F5`/`F6` or drag and drop copy or move selected i
 
 `Tools > Benchmark...` runs an LZMA/LZMA2 compression/decompression benchmark with a configurable dictionary size and thread count. The log is shown in the dialog.
 
+## Progress
+
+Long operations show speed, elapsed and remaining time, and can be paused or
+canceled (`Esc`). A notification tells when one finishes while another window is
+in front; `Tools > Options > Integration` turns that off.
+
 ## Hashing
 
-`Tools > Hash...` (`Ctrl+H`) computes a hash for selected local files or archive items. Archive items are hashed by streaming decoded data through the 7-Zip hashers, without writing a temporary copy. Choose the method in the prompt and copy the result from the dialog.
+`Tools > Hash...` (`Ctrl+H`) computes a hash for selected local files or archive items. Archive items are hashed by streaming decoded data through the 7-Zip hashers, without writing a temporary copy. Choose the method in the prompt, or all common ones at once, and copy the result from the dialog. Paste a published checksum into **Compare with** to see whether it matches.
+
+`Tools > Create Checksum File...` writes a list such as `photos.zip.sha256` in the format of `sha256sum`; `Tools > Verify Checksum File...`, or a double click on such a file, checks every file in the list.
 
 ## Split / combine
 
@@ -120,12 +147,14 @@ The application follows the system light/dark preference by default and also off
 - **General** — hidden files, parent row, grid, flat view and theme.
 - **Tools** — viewer, editor and diff command lines.
 - **Plugins** — status of the optional `7z.so` external codec/format module.
-- **Associations** — request default handlers through `xdg-mime`.
+- **Integration** — right-click menus per file manager, notifications, and
+  7zipLX as the default application for every archive type.
 - **Language** — select an installed `7ziplx_<code>.qm` translation; restart after changing it. User-facing strings are wrapped in `tr()`; run `scripts/update-translations.sh` to generate catalogs.
 
 ## Favorites and settings
 
-- `Favorites > Add Current Folder` stores the active local folder.
+- `Favorites > Add Current Folder` stores the active local folder, and
+  `Remove Current Folder` takes it out again.
 - The window size, splitter position, single/two-pane choice, last panel paths and view options are saved automatically.
 - Use `File > Exit` or `Ctrl+Q` to quit.
 
@@ -134,7 +163,8 @@ The application follows the system light/dark preference by default and also off
 | Action | Shortcut |
 |---|---|
 | Open archive | `Ctrl+O` |
-| Extract | `Ctrl+E` |
+| Extract / extract here | `Ctrl+E` / `Ctrl+Shift+E` |
+| Archive information | `Ctrl+Shift+I` |
 | Test | `Ctrl+T` |
 | Add to archive | `Alt+A` |
 | Copy/move to other panel | `F5` / `F6` |
@@ -143,7 +173,11 @@ The application follows the system light/dark preference by default and also off
 | Delete | `Del` |
 | Create folder | `F7` |
 | Create file | `Ctrl+N` |
-| Up one level | `Backspace` |
+| Up one level | `Backspace` / `Alt+Up` |
+| Back / forward | `Alt+Left` / `Alt+Right` |
+| Computer | `Alt+Home` |
+| Copy path | `Ctrl+Shift+C` |
+| Properties | `Alt+Enter` |
 | Switch active panel | `Tab` / `Shift+Tab` |
 | Focus path bar | `Ctrl+L` |
 | Invert selection | `Ctrl+I` |
@@ -164,6 +198,7 @@ The application follows the system light/dark preference by default and also off
 
 ```bash
 7ziplx --extract-here archive.7z          # into the archive's folder
+7ziplx --extract-smart archive.zip        # new folder only when needed
 7ziplx --extract-to-folder a.zip b.7z     # each into its own folder
 7ziplx --extract-to /path/to/output archive.zip
 7ziplx --extract archive.7z               # Extract dialog
@@ -172,6 +207,9 @@ The application follows the system light/dark preference by default and also off
 7ziplx --compress --format zip photos/    # photos.zip
 7ziplx --compress-to output.7z file1 file2
 7ziplx --add file1 folder2                # Add to Archive dialog
+7ziplx --hash image.iso                   # CRC32, MD5, SHA-1, SHA-256, SHA-512
+7ziplx --checksum sha256 image.iso        # writes image.iso.sha256
+7ziplx --verify image.iso.sha256
 ```
 
 These modes show the normal progress dialog, can prompt for passwords and
@@ -180,18 +218,27 @@ overwrites, and exit without opening the main window.
 ### Right-click menus
 
 Selecting files on the desktop or in a file manager offers a **7-Zip** menu
-whose entries depend on the selection: archives get *Open in 7zipLX*,
-*Extract Files…*, *Extract Here*, *Extract to "name/"* and *Test Archive*;
-anything else gets *Add to Archive…* and *Add to "name.7z"* / *"name.zip"*.
+whose entries depend on the selection:
 
-- **GNOME desktop and Files:** 7zipLX keeps a **Scripts → 7zipLX** menu in
-  `~/.local/share/nautilus/scripts/7zipLX` (turn it off under
-  *Options → Integration*, or run `7ziplx --remove-menus`).
-- **GNOME Files windows:** install `python3-nautilus` for a 7-Zip submenu
-  directly in the right-click menu, then restart Files with `nautilus -q`.
-- **Dolphin, Nemo:** installed with the package.
-- **Thunar**, or a build that was not installed from the package:
-  `./scripts/install-file-manager-actions.sh` (add `--remove` to undo).
+- archives: *Open in 7zipLX*, *Extract Files…*, *Extract Here*, *Extract Here
+  (Smart Folder)*, *Extract to Folder*, *Test Archive*;
+- checksum lists: *Verify Checksums*;
+- anything: *Add to Archive…*, compress to 7z, zip or tar.gz, *Show Hashes…*,
+  *Create SHA-256 Checksum File*.
 
-A Flatpak manifest
-is available under `packaging/flatpak/`.
+| File manager | Menu | Installed by |
+|---|---|---|
+| GNOME Files | 7-Zip | the package (without the native extension, `python3-nautilus` is needed) |
+| GNOME desktop icons | Scripts → 7zipLX | *Options → Integration*; off by default when GNOME Files has the 7-Zip menu, which it would repeat |
+| Dolphin | 7-Zip (checksum lists have no *Verify* entry there) | the package |
+| Nemo | "7-Zip: …" entries, or a 7-Zip submenu when you turn it on | the package; the submenu under *Options → Integration* |
+| PCManFM, PCManFM-Qt | 7-Zip | the package |
+| Caja | Scripts → 7zipLX | 7zipLX, when it starts |
+| Thunar | 7-Zip | *Options → Integration*, or `7ziplx --install-menus` |
+
+Without the package (AppImage or a local build), `7ziplx --install-menus` adds
+all of them for your user, and `7ziplx --remove-menus` takes them out. Entries
+that you made yourself are never changed. Restart the file manager afterwards
+(for GNOME Files: `nautilus -q`).
+
+A Flatpak manifest is available under `packaging/flatpak/`.

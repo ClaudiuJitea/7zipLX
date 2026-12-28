@@ -1,0 +1,20 @@
+Restore relative symbolic links that point to a parent folder.
+
+7-Zip 26.06 drops every link starting with ".." by default (level 5) and counts
+it as an error, which breaks ordinary tarballs ("bin/tool -> ../lib/tool").
+Level 6 accepts such a link when its target is still inside the output folder;
+absolute targets, targets outside and links through other links stay blocked.
+
+--- a/CPP/7zip/UI/Agent/Agent.cpp
++++ b/CPP/7zip/UI/Agent/Agent.cpp
+@@ -1532,6 +1532,10 @@
+   extractNtOptions.AltStreams.Def = true;
+ 
+   extractNtOptions.ReplaceColonForAltStream = IntToBool(replaceAltStreamColon);
++  // Level 6: relative links may start with "..", as they do in most Linux
++  // archives, but have to stay inside the output folder.  Links that pass
++  // through other links are still refused (up to level 9).
++  extractNtOptions.SymLinks_DangerousLevel = 6;
+   
+   extractCallbackSpec->InitBeforeNewArchive();
+ 

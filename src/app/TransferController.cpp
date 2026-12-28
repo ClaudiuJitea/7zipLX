@@ -262,6 +262,7 @@ bool TransferController::performTransfer(const PanelTransfer &transfer, FilePane
   {
     const QStringList paths = transfer.localPaths;
     CompressOptions options;
+    options.storeSymlinks = shouldStoreSymlinks(paths);
     options.archivePath = targetSession->archivePath();
     options.archiveSubdir = targetPath.archivePrefix;
     options.formatIndex = SevenZipEngine::instance().formatIndex(targetSession->formatName());
@@ -271,7 +272,16 @@ bool TransferController::performTransfer(const PanelTransfer &transfer, FilePane
                           [paths, options](ProgressState *state, PromptDispatcher *prompts) {
                             return compressFiles(paths, options, state, prompts);
                           });
-    if (result.ok && move)
+    if (result.ok && result.errors != 0)
+    {
+      // Unreadable files were left out, so their sources must stay.
+      m_ctx.prompts->showError(TransferController::tr("Some items were not added"),
+                               summarizeMessages(result.messages) +
+                                   (move ? QStringLiteral("\n\n") +
+                                               TransferController::tr("Nothing was removed from the source folder.")
+                                         : QString()));
+    }
+    else if (result.ok && move)
     {
       QStringList failed;
       for (const QString &path : paths)
@@ -339,6 +349,7 @@ bool TransferController::performTransfer(const PanelTransfer &transfer, FilePane
                             for (const QFileInfo &info : tops)
                               paths << info.absoluteFilePath();
                             CompressOptions options;
+                            options.storeSymlinks = true; // as in the source archive
                             options.archivePath = targetArchive;
                             options.archiveSubdir = targetPrefix;
                             options.formatIndex = SevenZipEngine::instance().formatIndex(targetFormat);
@@ -347,7 +358,7 @@ bool TransferController::performTransfer(const PanelTransfer &transfer, FilePane
                             OperationResult added = compressFiles(paths, options, state, prompts);
                             added.messages = extracted.messages + added.messages;
                             added.files += extracted.files;
-                            if (!added.ok || !move)
+                            if (!added.ok || !move || added.errors != 0)
                               return added;
                             OperationResult removed = session->deleteItems(rows, state, prompts);
                             removed.files += added.files;

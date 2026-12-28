@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Action
+Name=Verify Checksums
+Tooltip=Check the files in the list for changes
+Icon=dialog-ok
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --verify %F
+Schemes=file;
+Basenames=*.sha256;*.sha512;*.sha1;*.md5;*sha256sums;*sha512sums;*sha1sums;*md5sums;
+Matchcase=false

@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QLabel>
 #include <QPushButton>
+#include <QStyle>
 #include <QVBoxLayout>
 
 MessageDialog::MessageDialog(QWidget *parent) : QDialog(parent)
@@ -53,29 +54,18 @@ MessageDialog::MessageDialog(QWidget *parent) : QDialog(parent)
 
 void MessageDialog::setKind(Kind kind)
 {
-  QString color;
-  switch (kind)
-  {
-    case Kind::Warning:
-      color = QStringLiteral("#f0c674");
-      break;
-    case Kind::Error:
-      color = QStringLiteral("#ff9d9d");
-      break;
-    case Kind::Question:
-      color = QStringLiteral("#9dc1ff");
-      break;
-    case Kind::Information:
-    default:
-      break;
-  }
-  setProperty("messageKind",
-              kind == Kind::Error ? QStringLiteral("error")
-                                  : kind == Kind::Warning ? QStringLiteral("warning")
-                                                          : kind == Kind::Question ? QStringLiteral("question")
-                                                                                   : QStringLiteral("information"));
-  if (!color.isEmpty())
-    m_heading->setStyleSheet(QStringLiteral("color: %1;").arg(color));
+  // The theme colours the heading by this property.
+  QString name = QStringLiteral("information");
+  if (kind == Kind::Warning)
+    name = QStringLiteral("warning");
+  else if (kind == Kind::Error)
+    name = QStringLiteral("error");
+  else if (kind == Kind::Question)
+    name = QStringLiteral("question");
+  setProperty("messageKind", name);
+  m_heading->setProperty("kind", name);
+  m_heading->style()->unpolish(m_heading);
+  m_heading->style()->polish(m_heading);
 }
 
 void MessageDialog::setHeading(const QString &heading)

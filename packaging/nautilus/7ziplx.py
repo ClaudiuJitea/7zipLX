@@ -3,9 +3,14 @@
 # Installed to /usr/share/nautilus-python/extensions/ and loaded by the
 # python3-nautilus package.  Restart Files after installing it:  nautilus -q
 #
+# This is the fallback for systems without the native extension, which needs no
+# extra package (src/integration/nautilus-extension.c); when that one is
+# installed, this file stays silent so that the menu does not appear twice.
+#
 # Archives get extract/test/open actions; any other selection gets the
 # compress actions.  Names follow the same rules as the 7zipLX window.
 
+import glob
 import os
 import re
 import shutil
@@ -24,6 +29,17 @@ ARCHIVE_EXTENSIONS = {
 
 _VOLUME = re.compile(r"(\.part\d+)?\.(\d{3}|r\d\d|z\d\d)$", re.IGNORECASE)
 _PART_RAR = re.compile(r"\.part\d+(?=\.rar$)", re.IGNORECASE)
+
+
+_CHECKSUM_LIST = re.compile(
+    r"(\.(sha(256|512|384|224|1)|md5)(sums?)?|^(sha(256|512|384|224|1)|md5)sums?(\.txt)?)$",
+    re.IGNORECASE)
+_NATIVE = "nautilus/extensions-4/lib7ziplx-nautilus.so"
+
+
+def _native_installed():
+    return any(glob.glob(pattern + _NATIVE)
+               for pattern in ("/usr/lib/", "/usr/lib/*/", "/usr/lib64/", "/usr/local/lib/"))
 
 
 def _program():
@@ -61,13 +77,17 @@ def _quick_name(paths):
 
 
 def _short(text, limit=40):
-    return text if len(text) <= limit else text[: limit // 2 - 1] + "…" + text[-(limit // 2 - 1):]
+    if len(text) > limit:
+        text = text[: limit // 2 - 1] + "…" + text[-(limit // 2 - 1):]
+    return text.replace("_", "__")  # GTK takes a single one for a mnemonic
 
 
 def _local_paths(files):
     paths = []
     for item in files:
         uri = item.get_uri()
+        if not uri.startswith("file://"):
+            uri = item.get_activation_uri() or ""  # Recent, search results
         if not uri.startswith("file://"):
             return []
         paths.append(unquote(urlparse(uri).path))
@@ -92,7 +112,7 @@ class SevenZipLXMenu(GObject.GObject, Nautilus.MenuProvider):
     def get_file_items(self, *args):
         files = args[-1]  # (files) on Nautilus 4, (window, files) on 3
         paths = _local_paths(files)
-        if not paths:
+        if not paths or _native_installed():
             return []
 
         root = Nautilus.MenuItem(name="SevenZipLX::Menu", label="7-Zip",
@@ -108,6 +128,9 @@ class SevenZipLXMenu(GObject.GObject, Nautilus.MenuProvider):
                        ["--extract"], archives)
             self._item(menu, "ExtractHere", "Extract Here",
                        "Extract into this folder", ["--extract-here"], archives)
+            self._item(menu, "ExtractSmart", "Extract Here (Smart Folder)",
+                       "Create a folder only when the archive holds several items",
+                       ["--extract-smart"], archives)
             if len(archives) == 1:
                 label = f"Extract to \"{_short(_folder_name(archives[0]))}/\""
             else:
@@ -117,6 +140,11 @@ class SevenZipLXMenu(GObject.GObject, Nautilus.MenuProvider):
             self._item(menu, "Test", "Test Archive", "Check the archive for errors",
                        ["--test"], archives)
 
+        lists = all(os.path.isfile(p) and _CHECKSUM_LIST.search(os.path.basename(p)) for p in paths)
+        if lists:
+            self._item(menu, "Verify", "Verify Checksums", "Check the listed files",
+                       ["--verify"], paths)
+
         base = _short(_quick_name(paths))
         self._item(menu, "Add", "Add to Archive…", "Choose the format and options",
                    ["--add"], paths)
@@ -124,6 +152,13 @@ class SevenZipLXMenu(GObject.GObject, Nautilus.MenuProvider):
                    ["--compress", "--format", "7z"], paths)
         self._item(menu, "CompressZip", f"Add to \"{base}.zip\"", "Create a zip archive",
                    ["--compress", "--format", "zip"], paths)
+        self._item(menu, "CompressTarGz", f"Add to \"{base}.tar.gz\"", "Create a compressed tar archive",
+                   ["--compress", "--format", "tar.gz"], paths)
+        self._item(menu, "Hash", "Show Hashes…", "CRC32, MD5, SHA-1, SHA-256 and SHA-512",
+                   ["--hash"], paths)
+        if not lists:
+            self._item(menu, "Checksum", "Create SHA-256 Checksum File",
+                       "List the hashes in a file next to the selection", ["--checksum", "sha256"], paths)
         return [root]
 
     def get_background_items(self, *args):

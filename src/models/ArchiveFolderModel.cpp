@@ -1,9 +1,14 @@
 #include "ArchiveFolderModel.h"
+#include "FileTypeIcons.h"
+#include "NameCollator.h"
 
 #include <QLocale>
 #include <QFileIconProvider>
 #include <QFileInfo>
 #include <QMimeDatabase>
+#include <algorithm>
+#include <numeric>
+#include <vector>
 
 ArchiveFolderModel::ArchiveFolderModel(QObject *parent) : QAbstractTableModel(parent) {}
 
@@ -23,6 +28,74 @@ bool ArchiveFolderModel::open(const QString &path, const QString &formatHint,
   return true;
 }
 
+void ArchiveFolderModel::setSession(std::unique_ptr<ArchiveSession> session)
+{
+  m_session = std::move(session);
+  refresh();
+  if (m_session)
+    emit archiveOpened(m_session->archivePath());
+}
+
+void ArchiveFolderModel::updateOrder()
+{
+  m_order.resize(m_entries.size());
+  std::iota(m_order.begin(), m_order.end(), 0);
+  const QCollator collator = nameCollator();
+  // Collating is slow; compute each name's key once for large folders.
+  std::vector<QCollatorSortKey> names;
+  names.reserve(size_t(m_entries.size()));
+  for (const ArchiveEntryInfo &entry : std::as_const(m_entries))
+    names.push_back(collator.sortKey(entry.name));
+  const auto three = [](const auto &a, const auto &b) { return a < b ? -1 : (b < a ? 1 : 0); };
+  std::stable_sort(m_order.begin(), m_order.end(), [&](int left, int right) {
+    const ArchiveEntryInfo &a = m_entries.at(left);
+    const ArchiveEntryInfo &b = m_entries.at(right);
+    if (a.isDir != b.isDir)
+      return a.isDir; // folders first in either direction
+    int cmp = 0;
+    switch (m_sortColumn)
+    {
+      case ColumnSize: cmp = three(a.size, b.size); break;
+      case ColumnPacked: cmp = three(a.packedSize, b.packedSize); break;
+      case ColumnModified: cmp = three(a.modified, b.modified); break;
+      case ColumnAttributes: cmp = three(a.attrib, b.attrib); break;
+      case ColumnCrc: cmp = three(a.crc, b.crc); break;
+      case ColumnMethod: cmp = three(a.method, b.method); break;
+      case ColumnEncrypted: cmp = three(a.isEncrypted, b.isEncrypted); break;
+      default: break;
+    }
+    if (cmp == 0)
+      cmp = names[size_t(left)].compare(names[size_t(right)]);
+    return m_sortOrder == Qt::AscendingOrder ? cmp < 0 : cmp > 0;
+  });
+  m_position.resize(m_order.size());
+  for (int i = 0; i < m_order.size(); ++i)
+    m_position[m_order.at(i)] = i;
+}
+
+void ArchiveFolderModel::sort(int column, Qt::SortOrder order)
+{
+  if (column < 0 || column >= ColumnCount || (column == m_sortColumn && order == m_sortOrder))
+    return;
+  m_sortColumn = column;
+  m_sortOrder = order;
+  if (m_entries.isEmpty())
+    return;
+  emit layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+  const QModelIndexList before = persistentIndexList();
+  QVector<int> items;
+  items.reserve(before.size());
+  for (const QModelIndex &index : before)
+    items.append(itemForRow(index.row()));
+  updateOrder();
+  QModelIndexList after;
+  after.reserve(before.size());
+  for (int i = 0; i < before.size(); ++i)
+    after.append(items.at(i) < 0 ? before.at(i) : index(rowForItem(items.at(i)), before.at(i).column()));
+  changePersistentIndexList(before, after);
+  emit layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+}
+
 void ArchiveFolderModel::close()
 {
   if (m_session)
@@ -30,6 +103,7 @@ void ArchiveFolderModel::close()
   m_session.reset();
   beginResetModel();
   m_entries.clear();
+  updateOrder();
   endResetModel();
 }
 
@@ -57,6 +131,7 @@ void ArchiveFolderModel::refresh()
     for (int i = 0; i < n; ++i)
       m_entries.append(m_session->item(i));
   }
+  updateOrder();
   endResetModel();
 }
 
@@ -115,15 +190,15 @@ bool ArchiveFolderModel::isParentRow(int row) const { return row == 0 && hasPare
 
 int ArchiveFolderModel::itemForRow(int row) const
 {
-  const int item = hasParentRow() ? row - 1 : row;
-  return (item >= 0 && item < m_entries.size()) ? item : -1;
+  const int position = hasParentRow() ? row - 1 : row;
+  return (position >= 0 && position < m_order.size()) ? m_order.at(position) : -1;
 }
 
 int ArchiveFolderModel::rowForItem(int item) const
 {
-  if (item < 0 || item >= m_entries.size())
+  if (item < 0 || item >= m_position.size())
     return -1;
-  return hasParentRow() ? item + 1 : item;
+  return m_position.at(item) + (hasParentRow() ? 1 : 0);
 }
 
 QVector<int> ArchiveFolderModel::allRows() const
@@ -146,20 +221,7 @@ int ArchiveFolderModel::columnCount(const QModelIndex &parent) const { return pa
 QIcon ArchiveFolderModel::iconForName(const QString &name) const
 {
   // Same look as the local file list: the theme icon for the file type.
-  const QString suffix = QFileInfo(name).suffix().toLower();
-  const QString key = QStringLiteral("ext:") + suffix;
-  auto it = m_icons.find(key);
-  if (it != m_icons.end())
-    return it.value();
-  static const QMimeDatabase mimes;
-  const QMimeType mime = mimes.mimeTypeForFile(name, QMimeDatabase::MatchExtension);
-  QIcon result = QIcon::fromTheme(mime.iconName());
-  if (result.isNull())
-    result = QIcon::fromTheme(mime.genericIconName());
-  if (result.isNull())
-    result = icon(false);
-  m_icons.insert(key, result);
-  return result;
+  return FileTypeIcons::forName(name);
 }
 
 QIcon ArchiveFolderModel::icon(bool dir) const
@@ -223,7 +285,7 @@ QVariant ArchiveFolderModel::data(const QModelIndex &index, int role) const
   {
     return e.isDir ? icon(true) : iconForName(e.name);
   }
-  else if (role == Qt::TextAlignmentRole && (index.column() == ColumnSize || index.column() == ColumnPacked || index.column() == ColumnModified))
+  else if (role == Qt::TextAlignmentRole && (index.column() == ColumnSize || index.column() == ColumnPacked))
   {
     return int(Qt::AlignRight | Qt::AlignVCenter);
   }
@@ -244,7 +306,10 @@ QVariant ArchiveFolderModel::data(const QModelIndex &index, int role) const
 
 QVariant ArchiveFolderModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-  if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return QVariant();
+  if (orientation != Qt::Horizontal) return QVariant();
+  if (role == Qt::TextAlignmentRole && (section == ColumnSize || section == ColumnPacked))
+    return int(Qt::AlignRight | Qt::AlignVCenter);
+  if (role != Qt::DisplayRole) return QVariant();
   switch (section)
   {
     case ColumnName: return ArchiveFolderModel::tr("Name");

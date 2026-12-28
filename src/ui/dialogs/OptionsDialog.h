@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QDialog>
+#include <QVector>
 
 class QCheckBox;
+class QLabel;
 class QComboBox;
 class QLineEdit;
 
@@ -22,12 +24,12 @@ public:
   QString diffCommand() const;
   QString language() const;
   QString theme() const;
-  bool fileManagerMenus() const;
-  void setFileManagerMenus(bool enabled);
+  // Stores the choices of the Integration page.  Returns true when the file
+  // manager menus have to be installed or removed.
+  bool applyIntegration();
 
 private slots:
   void setDefaultAssociation();
-  void browseTranslations();
 
 private:
   QCheckBox *m_hidden = nullptr;
@@ -40,4 +42,8 @@ private:
   QComboBox *m_language = nullptr;
   QComboBox *m_theme = nullptr;
   QCheckBox *m_fileManagerMenus = nullptr;
+  QVector<QCheckBox *> m_managers; // one per FileManagerMenus::managers()
+  QVector<bool> m_managersBefore;
+  QCheckBox *m_notifications = nullptr;
+  QLabel *m_associationNote = nullptr;
 };

@@ -1,0 +1,8 @@
+[Nemo Action]
+Name=7-Zip: Compress to tar.gz
+Comment=Create a compressed tar archive, which keeps Linux permissions
+Exec=7ziplx --compress --format tar.gz %F
+Icon-Name=archive-insert
+Selection=notnone
+Extensions=any;
+Quote=double

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Add to Archive…
+Tooltip=Choose the format and options
+Icon=archive-insert
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --add %F
+Schemes=file;

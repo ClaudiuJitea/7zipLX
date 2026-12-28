@@ -19,6 +19,6 @@ public:
   QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
 
 private:
-  struct Item { QString name; QString path; QString fs; quint64 total = 0; quint64 free = 0; bool root = false; };
+  struct Item { QString name; QString path; QString fs; QString icon; quint64 total = 0; quint64 free = 0; };
   QVector<Item> m_items;
 };

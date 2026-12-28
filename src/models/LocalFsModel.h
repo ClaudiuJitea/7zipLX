@@ -70,7 +70,6 @@ private:
   int m_sortColumn = ColumnName;
   Qt::SortOrder m_sortOrder = Qt::AscendingOrder;
   mutable QFileIconProvider m_iconProvider;
-  mutable QHash<QString, QIcon> m_iconCache;
   QFileSystemWatcher m_watcher;
   QTimer m_refreshTimer;
   QFutureWatcher<LocalFsScanResult> m_scanWatcher;

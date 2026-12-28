@@ -1,10 +1,11 @@
 #include "LocalFsModel.h"
+#include "FileTypeIcons.h"
+#include "NameCollator.h"
 
 #include <QDir>
 #include <QDirIterator>
 #include <QLocale>
 #include <QTimer>
-#include <QCollator>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
@@ -54,9 +55,7 @@ LocalFsScanResult scanLocalFolder(const ScanRequest &request)
     }
   }
 
-  QCollator collator;
-  collator.setNumericMode(true);
-  collator.setCaseSensitivity(Qt::CaseInsensitive);
+  const QCollator collator = nameCollator();
   const int column = request.sortColumn;
   const Qt::SortOrder order = request.sortOrder;
   std::stable_sort(result.entries.begin(), result.entries.end(),
@@ -246,13 +245,7 @@ QIcon LocalFsModel::iconFor(const QFileInfo &fi) const
     return QIcon::fromTheme(QStringLiteral("folder"), m_iconProvider.icon(QFileIconProvider::Folder));
   if (fi.isSymLink())
     return QIcon::fromTheme(QStringLiteral("emblem-symbolic-link"), m_iconProvider.icon(fi));
-  const QString key = fi.suffix().toLower();
-  auto it = m_iconCache.find(key);
-  if (it != m_iconCache.end())
-    return it.value();
-  QIcon icon = m_iconProvider.icon(fi);
-  m_iconCache.insert(key, icon);
-  return icon;
+  return FileTypeIcons::forName(fi.fileName());
 }
 
 int LocalFsModel::rowCount(const QModelIndex &parent) const
@@ -314,7 +307,7 @@ QVariant LocalFsModel::data(const QModelIndex &index, int role) const
   {
     return iconFor(fi);
   }
-  else if (role == Qt::TextAlignmentRole && (index.column() == ColumnSize || index.column() == ColumnModified))
+  else if (role == Qt::TextAlignmentRole && index.column() == ColumnSize)
   {
     return int(Qt::AlignRight | Qt::AlignVCenter);
   }
@@ -339,7 +332,11 @@ QVariant LocalFsModel::data(const QModelIndex &index, int role) const
 
 QVariant LocalFsModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-  if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
+  if (orientation != Qt::Horizontal)
+    return QVariant();
+  if (role == Qt::TextAlignmentRole && section == ColumnSize)
+    return int(Qt::AlignRight | Qt::AlignVCenter);
+  if (role != Qt::DisplayRole)
     return QVariant();
   switch (section)
   {

@@ -19,6 +19,14 @@ QString uniqueSiblingPath(const QString &archivePath, const QString &tag)
   return candidate;
 }
 
+// compressFiles skips unreadable files and still finishes; for a write-back
+// that means the edited file was not saved.
+void failOnSkippedItems(OperationResult &result)
+{
+  result.ok = false;
+  result.error = summarizeMessages(result.messages);
+}
+
 OperationResult rebuildSingleFileArchive(const QString &archivePath, const QString &replacementFile,
                                          const QString &formatName, const QString &password,
                                          ProgressState *progress, PromptDispatcher *prompts)
@@ -46,6 +54,8 @@ OperationResult rebuildSingleFileArchive(const QString &archivePath, const QStri
     progress->setStatus(QStringLiteral("Rebuilding %1").arg(original.fileName()));
   }
   result = compressFiles({replacementFile}, options, progress, prompts);
+  if (result.errors != 0)
+    failOnSkippedItems(result);
   if (!result.ok)
   {
     QFile::remove(newPath);
@@ -167,5 +177,8 @@ OperationResult replaceArchiveEntry(const QString &archivePath, const QString &a
     progress->setTitle(QStringLiteral("Saving nested archive"));
     progress->setStatus(QStringLiteral("Updating %1").arg(QFileInfo(archivePath).fileName()));
   }
-  return compressFiles({replacementFile}, options, progress, prompts);
+  result = compressFiles({replacementFile}, options, progress, prompts);
+  if (result.errors != 0)
+    failOnSkippedItems(result);
+  return result;
 }

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Menu
+Name=7-Zip
+Icon=7ziplx
+ItemsList=7ziplx-open;7ziplx-extract;7ziplx-extract-here;7ziplx-extract-smart;7ziplx-extract-to-folder;7ziplx-test;7ziplx-verify;SEPARATOR;7ziplx-add;7ziplx-compress-7z;7ziplx-compress-zip;7ziplx-compress-tar-gz;7ziplx-hash;7ziplx-checksum;

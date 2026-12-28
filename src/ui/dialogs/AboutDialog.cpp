@@ -30,13 +30,15 @@ AboutDialog::AboutDialog(QWidget *parent) : QDialog(parent)
   auto *body = new QLabel(this);
   body->setTextFormat(Qt::RichText);
   body->setWordWrap(true);
-  body->setText(QStringLiteral(
-      "<p>7zipLX reuses the portable 7-Zip engine for archive formats, "
-      "compression, extraction, testing, hashing and archive editing.</p>"
-      "<p>Built with Qt 6 Widgets. The application is independent of the "
-      "Windows 7-Zip GUI and contains no Win32 UI code.</p>"
-      "<p style='color:#a4aab3'>7-Zip Copyright (C) 1999–2026 Igor Pavlov.<br>"
-      "7-Zip is licensed under the GNU LGPL. RAR code has additional restrictions.</p>"));
+  body->setOpenExternalLinks(true);
+  body->setText(AboutDialog::tr(
+      "<p>Create, open, extract, test and edit archives with the 7-Zip engine, "
+      "from its own window or from the right-click menu of your file manager.</p>"
+      "<p><a href='https://github.com/ClaudiuJitea/7zipLX'>Project page and source code</a> · "
+      "<a href='https://github.com/ClaudiuJitea/7zipLX/issues'>Report a problem</a> · "
+      "<a href='https://www.7-zip.org'>7-Zip</a></p>"
+      "<p>7-Zip Copyright (C) 1999–2026 Igor Pavlov. 7-Zip is licensed under the "
+      "GNU LGPL. RAR code has additional restrictions.</p>"));
   layout->addWidget(body);
 
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);

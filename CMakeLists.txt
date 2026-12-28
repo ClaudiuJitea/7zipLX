@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(7zipLX VERSION 0.5.3 LANGUAGES C CXX)
+project(7zipLX VERSION 0.6.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -166,6 +166,8 @@ if(SEVENZIP_EXTERNAL_CODECS)
 endif()
 
 find_package(Qt6 6.4 COMPONENTS Core Gui Widgets Concurrent REQUIRED)
+# Notifications, "Show in File Manager" and progress on the dock icon.
+find_package(Qt6 6.4 QUIET COMPONENTS DBus)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -176,6 +178,9 @@ add_library(7ziplx_backend STATIC
   src/backend/Unicode.cpp
   src/backend/PropVariantQt.cpp
   src/backend/SevenZipEngine.cpp
+  src/backend/SystemError.cpp
+  src/backend/ExtractArchive.cpp
+  src/backend/ChecksumFile.cpp
   src/backend/ArchiveSession.cpp
   src/backend/CompressOperation.cpp
   src/backend/ArchiveTypes.cpp
@@ -210,7 +215,9 @@ add_library(7ziplx_ui STATIC
   src/app/HashController.cpp
   src/app/TransferController.cpp
   src/app/CommandLine.cpp
-  src/app/DesktopIntegration.cpp
+  src/app/DesktopServices.cpp
+  src/app/FileManagerMenus.cpp
+  src/models/FileTypeIcons.cpp
   src/models/LocalFsModel.cpp
   src/models/RootModel.cpp
   src/models/ArchiveFolderModel.cpp
@@ -225,14 +232,40 @@ add_library(7ziplx_ui STATIC
   src/ui/widgets/FilePanel.cpp
   src/ui/widgets/FileView.cpp
   src/ui/widgets/PanelTransfer.cpp
+  src/ui/widgets/PathLineEdit.cpp
 )
 target_link_libraries(7ziplx_ui PUBLIC 7ziplx_backend Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(7ziplx_ui PUBLIC SEVENZIPLX_VERSION="${PROJECT_VERSION}")
+if(TARGET Qt6::DBus)
+  target_link_libraries(7ziplx_ui PUBLIC Qt6::DBus)
+  target_compile_definitions(7ziplx_ui PRIVATE SEVENZIPLX_HAVE_DBUS)
+else()
+  message(STATUS "Qt6::DBus not found; notifications and Show in File Manager are disabled")
+endif()
 
 add_executable(7ziplx src/main.cpp)
 target_link_libraries(7ziplx PRIVATE 7ziplx_ui)
 if(SEVENZIP_EXTERNAL_CODECS)
   add_dependencies(7ziplx 7zplugin)
+endif()
+
+# The 7-Zip menu inside GNOME Files.  Without the development files of
+# Nautilus, the Python version of the same menu is what remains.
+option(NAUTILUS_EXTENSION "Build the GNOME Files extension when possible" ON)
+set(SEVENZIPLX_HAVE_NAUTILUS OFF)
+if(NAUTILUS_EXTENSION)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(NAUTILUS IMPORTED_TARGET libnautilus-extension-4)
+  endif()
+  if(NAUTILUS_FOUND)
+    set(SEVENZIPLX_HAVE_NAUTILUS ON)
+    add_library(7ziplx-nautilus MODULE src/integration/nautilus-extension.c)
+    target_link_libraries(7ziplx-nautilus PRIVATE PkgConfig::NAUTILUS)
+    set_target_properties(7ziplx-nautilus PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
+  else()
+    message(STATUS "libnautilus-extension-4 not found; GNOME Files needs python3-nautilus for the 7-Zip menu")
+  endif()
 endif()
 
 option(BUILD_SCREENSHOTS "Build the README screenshot generator" OFF)
@@ -263,18 +296,29 @@ if(BUILD_TESTING)
 
     add_executable(7ziplx_mainwindow_tests tests/test_mainwindow_actions.cpp)
     target_link_libraries(7ziplx_mainwindow_tests PRIVATE 7ziplx_ui Qt6::Test)
-    target_compile_definitions(7ziplx_mainwindow_tests PRIVATE SEVENZIPLX_BINARY="$<TARGET_FILE:7ziplx>")
+    target_compile_definitions(7ziplx_mainwindow_tests PRIVATE SEVENZIPLX_BINARY="$<TARGET_FILE:7ziplx>"
+                               SEVENZIPLX_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_dependencies(7ziplx_mainwindow_tests 7ziplx)
-    add_test(NAME mainwindow_actions COMMAND 7ziplx_mainwindow_tests)
-    set_tests_properties(mainwindow_actions PROPERTIES
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1"
-      TIMEOUT 300)
+    # The slowest suite, in parts that ctest -j runs at the same time.
+    foreach(_shard RANGE 1 4)
+      add_test(NAME mainwindow_actions_${_shard} COMMAND 7ziplx_mainwindow_tests)
+      set_tests_properties(mainwindow_actions_${_shard} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1;SEVENZIPLX_TEST_SHARD=${_shard}/4"
+        TIMEOUT 300)
+    endforeach()
 
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+      set(_native)
+      if(SEVENZIPLX_HAVE_NAUTILUS)
+        pkg_check_modules(GMODULE REQUIRED IMPORTED_TARGET gmodule-2.0)
+        add_executable(nautilus_extension_host tests/nautilus_extension_host.c)
+        target_link_libraries(nautilus_extension_host PRIVATE PkgConfig::NAUTILUS PkgConfig::GMODULE)
+        set(_native $<TARGET_FILE:nautilus_extension_host> $<TARGET_FILE:7ziplx-nautilus>)
+      endif()
       add_test(NAME nautilus_extension
                COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_nautilus_extension.py
-                       ${CMAKE_CURRENT_SOURCE_DIR}/packaging/nautilus/7ziplx.py)
+                       ${CMAKE_CURRENT_SOURCE_DIR}/packaging/nautilus/7ziplx.py ${_native})
     endif()
   else()
     message(STATUS "Qt6::Test not found; 7zipLX tests are disabled")
@@ -288,9 +332,14 @@ if(SEVENZIP_EXTERNAL_CODECS)
   install(FILES "${SEVENZIP_PLUGIN}" DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 install(FILES packaging/7ziplx.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-# File manager context menus.  GNOME Files uses the nautilus-python extension
-# (python3-nautilus); the GNOME desktop reads per-user scripts, which 7zipLX
-# installs into ~/.local/share/nautilus/scripts/7zipLX on start.
+# File manager context menus.  The files in servicemenus/, nemo-actions/ and
+# file-manager-actions/ are written by "7ziplx --export-menus packaging".  What
+# belongs in the home folder (the GNOME desktop's scripts, Thunar's actions) is
+# installed by 7zipLX itself; see src/app/FileManagerMenus.h.
+if(SEVENZIPLX_HAVE_NAUTILUS)
+  install(TARGETS 7ziplx-nautilus LIBRARY
+          DESTINATION ${CMAKE_INSTALL_LIBDIR}/nautilus/extensions-4)
+endif()
 install(FILES packaging/nautilus/7ziplx.py
         DESTINATION ${CMAKE_INSTALL_DATADIR}/nautilus-python/extensions)
 install(FILES packaging/servicemenus/7ziplx-archive.desktop
@@ -298,6 +347,8 @@ install(FILES packaging/servicemenus/7ziplx-archive.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/kio/servicemenus)
 file(GLOB SEVENZIPLX_NEMO_ACTIONS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/nemo-actions/*.nemo_action)
 install(FILES ${SEVENZIPLX_NEMO_ACTIONS} DESTINATION ${CMAKE_INSTALL_DATADIR}/nemo/actions)
+file(GLOB SEVENZIPLX_FMA_ACTIONS ${CMAKE_CURRENT_SOURCE_DIR}/packaging/file-manager-actions/*.desktop)
+install(FILES ${SEVENZIPLX_FMA_ACTIONS} DESTINATION ${CMAKE_INSTALL_DATADIR}/file-manager/actions)
 install(PROGRAMS scripts/install-file-manager-actions.sh
                  scripts/update-translations.sh
         DESTINATION ${CMAKE_INSTALL_DATADIR}/7ziplx)

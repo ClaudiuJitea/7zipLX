@@ -1,6 +1,7 @@
 #include "FilePanel.h"
 #include "FileView.h"
 #include "PanelTransfer.h"
+#include "PathLineEdit.h"
 #include "models/LocalFsModel.h"
 #include "models/ArchiveFolderModel.h"
 #include "models/RootModel.h"
@@ -31,7 +32,12 @@
 #include <QTimer>
 #include <QDirIterator>
 #include <QTemporaryDir>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QStandardPaths>
+#include <QStorageInfo>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <utility>
 
@@ -46,22 +52,30 @@ FilePanel::FilePanel(QWidget *parent) : QWidget(parent)
   auto *top = new QHBoxLayout();
   top->setContentsMargins(6, 6, 6, 4);
   top->setSpacing(5);
+  m_backButton = new QToolButton(this);
+  m_backButton->setAutoRaise(true);
+  m_backButton->setToolTip(FilePanel::tr("Back (Alt+Left)"));
+  m_backButton->setIcon(Theme::toolbarIcon(QStringLiteral("back.svg")));
+  m_backButton->setIconSize(QSize(16, 16));
+  m_backButton->setEnabled(false);
+  top->addWidget(m_backButton);
   m_upButton = new QToolButton(this);
   m_upButton->setAutoRaise(true);
-  m_upButton->setToolTip(FilePanel::tr("Up one level"));
+  m_upButton->setToolTip(FilePanel::tr("Up one level (Backspace)"));
   m_upButton->setIcon(Theme::toolbarIcon(QStringLiteral("up.svg")));
   m_upButton->setIconSize(QSize(16, 16));
   top->addWidget(m_upButton);
   m_pathBar = new QComboBox(this);
   m_pathBar->setObjectName(QStringLiteral("panelPathBar"));
-  m_pathBar->setEditable(true);
+  m_pathBar->setLineEdit(new PathLineEdit(m_pathBar, false));
   m_pathBar->setInsertPolicy(QComboBox::NoInsert);
+  m_pathBar->setToolTip(FilePanel::tr("Type a folder or an archive (Ctrl+L)"));
   m_pathBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   m_pathBar->setMinimumHeight(32);
   top->addWidget(m_pathBar, 1);
   m_refreshButton = new QToolButton(this);
   m_refreshButton->setAutoRaise(true);
-  m_refreshButton->setToolTip(FilePanel::tr("Refresh"));
+  m_refreshButton->setToolTip(FilePanel::tr("Refresh (Ctrl+R)"));
   m_refreshButton->setIcon(Theme::toolbarIcon(QStringLiteral("refresh.svg")));
   m_refreshButton->setIconSize(QSize(16, 16));
   top->addWidget(m_refreshButton);
@@ -101,6 +115,8 @@ FilePanel::FilePanel(QWidget *parent) : QWidget(parent)
 
   setMode(LocalMode);
   connect(m_pathBar->lineEdit(), &QLineEdit::returnPressed, this, &FilePanel::onPathEntered);
+  connect(m_pathBar, &QComboBox::activated, this, [this](int index) { navigateTo(m_pathBar->itemText(index)); });
+  connect(m_backButton, &QToolButton::clicked, this, [this] { goBack(); });
   connect(m_upButton, &QToolButton::clicked, this, [this] { goUp(); });
   connect(m_refreshButton, &QToolButton::clicked, this, &FilePanel::refresh);
   connect(m_view, &QTableView::activated, this, &FilePanel::onActivated);
@@ -133,15 +149,12 @@ void FilePanel::setMode(Mode mode)
   {
     case LocalMode:
       m_view->setModel(m_localModel);
-      m_pathBar->setEditable(true);
       break;
     case ArchiveMode:
       m_view->setModel(m_archiveModel);
-      m_pathBar->setEditable(false);
       break;
     case RootMode:
       m_view->setModel(m_rootModel);
-      m_pathBar->setEditable(false);
       break;
   }
   auto *header = m_view->horizontalHeader();
@@ -167,6 +180,14 @@ void FilePanel::setMode(Mode mode)
 
 void FilePanel::setLocalPath(const QString &path)
 {
+  const QString previous = m_mode == LocalMode ? m_localModel->path() : QString();
+  if (!m_travelling && !previous.isEmpty() && QDir::cleanPath(previous) != QDir::cleanPath(path))
+  {
+    m_back.append(previous);
+    if (m_back.size() > 50)
+      m_back.removeFirst();
+    m_forward.clear();
+  }
   closeArchive();
   m_lastLocalPath = path;
   setMode(LocalMode);
@@ -198,6 +219,8 @@ void FilePanel::setShowGrid(bool show)
 
 void FilePanel::updateThemeIcons()
 {
+  if (m_backButton)
+    m_backButton->setIcon(Theme::toolbarIcon(QStringLiteral("back.svg")));
   if (m_upButton)
     m_upButton->setIcon(Theme::toolbarIcon(QStringLiteral("up.svg")));
   if (m_refreshButton)
@@ -236,23 +259,20 @@ void FilePanel::setRootMode()
 bool FilePanel::openArchive(const QString &path, ProgressState *progress, PromptDispatcher *prompts,
                             QString *error, const QString &password, const QString &formatHint)
 {
+  auto session = std::make_unique<ArchiveSession>();
+  if (!session->open(path, formatHint, progress, prompts, error, password))
+    return false;
+  showArchive(std::move(session));
+  return true;
+}
+
+void FilePanel::showArchive(std::unique_ptr<ArchiveSession> session)
+{
   clearNestedArchives();
-  m_archiveRootDisplay.clear();
   m_savedArchiveSelection.clear();
   m_savedArchivePrefix.clear();
   m_savedArchiveRoot.clear();
-  QString err;
-  if (!m_archiveModel->open(path, formatHint, progress, prompts, &err, password))
-  {
-    if (error) *error = err;
-    if (m_mode == ArchiveMode)
-    {
-      setMode(LocalMode);
-      m_localModel->setPath(m_lastLocalPath.isEmpty() ? QDir::homePath() : m_lastLocalPath);
-      updatePathBar();
-    }
-    return false;
-  }
+  m_archiveModel->setSession(std::move(session));
   m_archiveRootDisplay = m_archiveModel->path();
   setMode(ArchiveMode);
   if (m_flatMode)
@@ -260,7 +280,6 @@ bool FilePanel::openArchive(const QString &path, ProgressState *progress, Prompt
   updatePathBar();
   emit pathChanged(displayPath());
   updateStatus();
-  return true;
 }
 
 void FilePanel::clearNestedArchives()
@@ -277,73 +296,96 @@ void FilePanel::clearNestedArchives()
   m_archiveTemps.clear();
 }
 
-bool FilePanel::openNestedArchive(int row, ProgressState *progress, PromptDispatcher *prompts, QString *error,
-                                  const QString &formatHint)
+// The system's temporary folder is often a RAM disk.  Use the cache folder for
+// an archive that would fill it.
+static QString nestedTempTemplate(quint64 expectedSize)
 {
-  if (!m_archiveModel || !m_archiveModel->isOpen() || row < 0)
-    return false;
-  ArchiveSession *session = m_archiveModel->session();
-  if (!session)
+  const QString name = QStringLiteral("/7ziplx-XXXXXX");
+  const QString system = QDir::tempPath();
+  if (QStorageInfo(system).bytesAvailable() > qint64(expectedSize) * 2 + (qint64(256) << 20))
+    return system + name;
+  const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+  return !cache.isEmpty() && QDir().mkpath(cache) ? cache + name : system + name;
+}
+
+NestedArchive FilePanel::extractNestedArchive(ArchiveSession *parent, int item, const QString &formatHint,
+                                              ProgressState *progress, PromptDispatcher *prompts)
+{
+  NestedArchive nested;
+  if (!parent || !parent->isOpen() || item < 0 || item >= parent->itemCount())
   {
-    if (error) *error = FilePanel::tr("No archive is open");
-    return false;
+    nested.result.error = FilePanel::tr("No archive is open");
+    return nested;
   }
-  const ArchiveEntryInfo entry = m_archiveModel->entry(row);
+  const ArchiveEntryInfo entry = parent->item(item);
   if (entry.isDir)
-    return false;
-
-  auto temp = std::make_shared<QTemporaryDir>();
-  if (!temp->isValid())
+    return nested;
+  nested.name = entry.name;
+  // Compressors such as xz and zstd do not always store the original size.
+  const quint64 packed = quint64(QFileInfo(parent->archivePath()).size());
+  const quint64 expected = entry.size ? entry.size : packed * 5;
+  nested.temp = std::make_shared<QTemporaryDir>(nestedTempTemplate(expected));
+  if (!nested.temp->isValid())
   {
-    if (error) *error = FilePanel::tr("Cannot create a temporary directory");
-    return false;
+    nested.result.error = FilePanel::tr("Cannot create a temporary directory");
+    return nested;
   }
 
-  ExtractOptions eo;
-  eo.outputDir = temp->path();
-  eo.pathMode = 2; // no paths: a single file is extracted directly
-  eo.overwriteMode = 1;
-  eo.password = session->password();
-  auto extractResult = session->extract({row}, eo, progress, prompts);
-  if (!extractResult.ok)
-  {
-    if (error) *error = extractResult.error;
-    return false;
-  }
+  ExtractOptions options;
+  options.outputDir = nested.temp->path();
+  options.pathMode = 2; // no paths: a single file is extracted directly
+  options.overwriteMode = 1;
+  options.password = parent->password();
+  nested.result = parent->extract({item}, options, progress, prompts);
+  if (!nested.result.ok)
+    return nested;
 
-  QDirIterator it(temp->path(), QDir::Files, QDirIterator::Subdirectories);
+  QDirIterator it(nested.temp->path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
   if (!it.hasNext())
   {
-    if (error) *error = FilePanel::tr("The extracted item is not a file");
-    return false;
+    nested.result.ok = false;
+    nested.result.error = FilePanel::tr("The extracted item is not a file");
+    return nested;
   }
-  const QString extracted = it.next();
-
-  auto *nested = new ArchiveFolderModel(this);
-  nested->setShowParentRow(m_showDots);
-  connectArchiveModelSignals(nested);
-  QString openError;
-  if (!nested->open(extracted, formatHint, progress, prompts, &openError, session->password()))
+  auto session = std::make_unique<ArchiveSession>();
+  QString error;
+  if (!session->open(it.next(), formatHint, progress, prompts, &error, parent->password()))
   {
-    delete nested;
-    if (error) *error = openError;
-    return false;
+    nested.result.ok = false;
+    nested.result.canceled = progress && progress->isCanceled();
+    nested.result.error = error;
+    return nested;
   }
+  nested.session = std::move(session);
+  return nested;
+}
 
+bool FilePanel::showNestedArchive(NestedArchive nested)
+{
+  if (!nested.session || !m_archiveModel || !m_archiveModel->session())
+    return false;
   const QString parentDisplay = displayPath();
-  m_archiveParents.append(m_archiveModel);
-  m_archiveParentRoots.append(m_archiveRootDisplay);
-  m_archiveTemps.append(temp);
-  connect(nested, &ArchiveFolderModel::pathChanged, this, [this, nested](const QString &) {
-    if (m_mode == ArchiveMode && m_archiveModel == nested)
+  // photos.tar.gz shows the files right away; the photos.tar in between is an
+  // implementation detail that nobody wants to see.
+  const bool tarball = m_archiveModel->session()->isCompressedTar();
+
+  auto *model = new ArchiveFolderModel(this);
+  model->setShowParentRow(m_showDots);
+  connectArchiveModelSignals(model);
+  model->setSession(std::move(nested.session));
+  connect(model, &ArchiveFolderModel::pathChanged, this, [this, model](const QString &) {
+    if (m_mode == ArchiveMode && m_archiveModel == model)
     {
       updatePathBar();
       emit pathChanged(displayPath());
       updateStatus();
     }
   });
-  m_archiveModel = nested;
-  m_archiveRootDisplay = parentDisplay + QLatin1Char('/') + entry.name;
+  m_archiveParents.append(m_archiveModel);
+  m_archiveParentRoots.append(m_archiveRootDisplay);
+  m_archiveTemps.append(nested.temp);
+  m_archiveModel = model;
+  m_archiveRootDisplay = tarball ? parentDisplay : parentDisplay + QLatin1Char('/') + nested.name;
   setMode(ArchiveMode);
   if (m_flatMode)
     setFlatMode(true);
@@ -351,6 +393,20 @@ bool FilePanel::openNestedArchive(int row, ProgressState *progress, PromptDispat
   emit pathChanged(displayPath());
   updateStatus();
   return true;
+}
+
+bool FilePanel::openNestedArchive(int row, ProgressState *progress, PromptDispatcher *prompts, QString *error,
+                                  const QString &formatHint)
+{
+  NestedArchive nested = extractNestedArchive(m_archiveModel ? m_archiveModel->session() : nullptr, row,
+                                              formatHint, progress, prompts);
+  if (!nested.session)
+  {
+    if (error)
+      *error = nested.result.error;
+    return false;
+  }
+  return showNestedArchive(std::move(nested));
 }
 
 void FilePanel::closeArchive()
@@ -365,6 +421,20 @@ void FilePanel::closeArchive()
     m_localModel->setPath(m_lastLocalPath.isEmpty() ? QDir::homePath() : m_lastLocalPath);
     updatePathBar();
   }
+}
+
+void FilePanel::leaveArchive()
+{
+  if (m_mode != ArchiveMode)
+    return;
+  const QFileInfo archive(rootArchivePath());
+  if (!archive.absoluteDir().exists())
+  {
+    closeArchive();
+    return;
+  }
+  setLocalPath(archive.absolutePath());
+  selectLocalPathsWhenLoaded({archive.absoluteFilePath()});
 }
 
 void FilePanel::refresh()
@@ -404,26 +474,17 @@ bool FilePanel::goUp()
       updatePathBar();
       emit pathChanged(displayPath());
       updateStatus();
+      // A compressed tar has nothing else to show at the outer level.
+      if (m_archiveModel->session() && m_archiveModel->session()->isCompressedTar())
+        return goUp();
       if (!nestedName.isEmpty())
         selectArchiveEntries({nestedName});
       return true;
     }
-    // At the root of a top-level archive: close it and show the folder that
-    // contains it, with the archive selected, like 7-Zip File Manager does.
-    if (m_archiveModel && m_archiveModel->session())
-    {
-      const QFileInfo archive(m_archiveModel->session()->archivePath());
-      const QString folder = archive.absolutePath();
-      if (!folder.isEmpty() && QFileInfo(folder).isDir())
-      {
-        setLocalPath(folder);
-        selectLocalPathsWhenLoaded({archive.absoluteFilePath()});
-        return true;
-      }
-      closeArchive();
-      return true;
-    }
-    return false;
+    if (!m_archiveModel || !m_archiveModel->session())
+      return false;
+    leaveArchive();
+    return true;
   }
   if (m_mode == LocalMode)
   {
@@ -437,6 +498,81 @@ bool FilePanel::goUp()
     }
   }
   return false;
+}
+
+bool FilePanel::canGoBack() const
+{
+  return m_mode != LocalMode || !m_back.isEmpty();
+}
+
+void FilePanel::goBack()
+{
+  if (m_mode == ArchiveMode)
+  {
+    leaveArchive();
+    return;
+  }
+  if (m_mode == RootMode)
+  {
+    setLocalPath(m_lastLocalPath.isEmpty() ? QDir::homePath() : m_lastLocalPath);
+    return;
+  }
+  if (m_back.isEmpty())
+    return;
+  const QString leaving = m_localModel->path();
+  const QString target = m_back.takeLast();
+  m_forward.append(leaving);
+  m_travelling = true;
+  setLocalPath(target);
+  m_travelling = false;
+  selectLocalPathsWhenLoaded({leaving});
+}
+
+void FilePanel::goForward()
+{
+  if (m_forward.isEmpty() || m_mode != LocalMode)
+    return;
+  m_back.append(m_localModel->path());
+  const QString target = m_forward.takeLast();
+  m_travelling = true;
+  setLocalPath(target);
+  m_travelling = false;
+}
+
+void FilePanel::navigateTo(const QString &text)
+{
+  if (text.trimmed().isEmpty() || text == displayPath())
+  {
+    updatePathBar();
+    focusView();
+    return;
+  }
+  if (text == FilePanel::tr("Computer"))
+  {
+    setRootMode();
+    return;
+  }
+  const QString path = resolveUserPath(text, m_localModel->path());
+  const QFileInfo info(path);
+  if (info.isDir())
+  {
+    setLocalPath(info.absoluteFilePath());
+    focusView();
+    return;
+  }
+  // The archive itself, or a path inside it from the history.
+  for (QString file = path; file.size() > 1; file = QFileInfo(file).absolutePath())
+  {
+    if (!QFileInfo(file).isFile())
+      continue;
+    if (isArchive() && file == rootArchivePath())
+      break;
+    emit openArchiveRequested(file);
+    updatePathBar();
+    return;
+  }
+  emit statusMessage(FilePanel::tr("There is no folder or archive named %1").arg(path));
+  updatePathBar();
 }
 
 void FilePanel::selectLocalPathsWhenLoaded(const QStringList &paths)
@@ -1095,11 +1231,7 @@ void FilePanel::onCustomContextMenu(const QPoint &pos)
 
 void FilePanel::onPathEntered()
 {
-  if (m_mode != LocalMode)
-    return;
-  const QString text = m_pathBar->currentText().trimmed();
-  if (text.isEmpty()) return;
-  setLocalPath(text);
+  navigateTo(m_pathBar->currentText());
 }
 
 void FilePanel::onActivated(const QModelIndex &index)
@@ -1135,6 +1267,8 @@ void FilePanel::onActivated(const QModelIndex &index)
     {
       if (isArchiveFileName(e.name))
         emit nestedArchiveRequested(item);
+      else
+        emit fileActivated();
     }
     return;
   }
@@ -1199,7 +1333,7 @@ void FilePanel::updateStatus()
   }
   else
   {
-    m_status->setText(FilePanel::tr("Mounted filesystems"));
+    m_status->setText(FilePanel::tr("Folders and drives"));
     return;
   }
 
@@ -1227,15 +1361,19 @@ void FilePanel::updateStatus()
 void FilePanel::updatePathBar()
 {
   const QString path = displayPath();
+  const QSignalBlocker blocker(m_pathBar);
   if (m_pathBar->count() == 0 || m_pathBar->itemText(0) != path)
   {
-    m_pathBar->blockSignals(true);
+    // Most recent first, every place once.
+    for (int i = m_pathBar->count() - 1; i >= 0; --i)
+      if (m_pathBar->itemText(i) == path || i >= 20)
+        m_pathBar->removeItem(i);
     m_pathBar->insertItem(0, path);
-    while (m_pathBar->count() > 20)
-      m_pathBar->removeItem(m_pathBar->count() - 1);
-    m_pathBar->setCurrentIndex(0);
-    m_pathBar->blockSignals(false);
   }
+  m_pathBar->setCurrentIndex(0);
+  m_pathBar->setEditText(path);
+  m_pathBar->lineEdit()->setCursorPosition(0);
+  m_backButton->setEnabled(canGoBack());
   m_pathBar->setToolTip(path);
 }
 
@@ -1281,6 +1419,10 @@ void FilePanel::connectArchiveModelSignals(ArchiveFolderModel *model)
   connect(model, &QAbstractItemModel::modelReset, this, [this, model] {
     if (m_archiveModel == model)
       applyNameFilter();
+  });
+  connect(model, &QAbstractItemModel::layoutChanged, this, [this, model] {
+    if (m_archiveModel == model)
+      applyNameFilter(); // rows moved, so hide the right ones again
   });
   // Only the model being shown keeps its selection across refreshes; a parent
   // of a nested archive can be reset in the background.
@@ -1487,6 +1629,23 @@ bool FilePanel::eventFilter(QObject *watched, QEvent *event)
       (watched == m_view || watched == m_view->viewport()))
   {
     emit activeRequested();
+    const Qt::MouseButton button = static_cast<QMouseEvent *>(event)->button();
+    if (button == Qt::BackButton || button == Qt::ForwardButton)
+    {
+      if (button == Qt::BackButton)
+        goBack();
+      else
+        goForward();
+      return true;
+    }
+  }
+
+  if (event->type() == QEvent::KeyPress && watched == m_pathBar->lineEdit() &&
+      static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape)
+  {
+    updatePathBar();
+    focusView();
+    return true;
   }
 
   return QWidget::eventFilter(watched, event);

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-0.5.3}"
+VERSION="${VERSION:-0.6.0}"
 ARCH="${ARCH:-x86_64}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-release}"
 APPDIR="${APPDIR:-$ROOT/build-appimage/AppDir}"
@@ -21,6 +21,8 @@ CMAKE_ARGS=(
   -DCMAKE_INSTALL_LIBDIR="lib/$MULTIARCH"
   -DCMAKE_INSTALL_DOCDIR=share/doc/7ziplx
   -DSEVENZIP_BUILD_ASM="${SEVENZIP_BUILD_ASM:-OFF}"
+  # GNOME Files cannot load an extension from inside an AppImage.
+  -DNAUTILUS_EXTENSION=OFF
 )
 if [[ -n "${SEVENZIP_ASM_COMPILER:-}" ]]; then
   CMAKE_ARGS+=(-DSEVENZIP_ASM_COMPILER="$SEVENZIP_ASM_COMPILER")

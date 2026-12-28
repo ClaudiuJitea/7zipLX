@@ -28,7 +28,12 @@ public:
   ProgressState &operator=(const ProgressState &) = delete;
 
   void cancel() { m_canceled.store(true, std::memory_order_relaxed); }
-  bool isCanceled() const { return m_canceled.load(std::memory_order_relaxed); }
+  // Every engine callback calls this, so it is also where a paused operation
+  // waits.  Call it from the worker thread only.
+  bool isCanceled() const;
+
+  void setPaused(bool paused) { m_paused.store(paused, std::memory_order_relaxed); }
+  bool isPaused() const { return m_paused.load(std::memory_order_relaxed); }
 
   void setTitle(const QString &title);
   void setStatus(const QString &status);
@@ -43,6 +48,7 @@ public:
 private:
   mutable QMutex m_mutex;
   std::atomic<bool> m_canceled{false};
+  std::atomic<bool> m_paused{false};
   QString m_title;
   QString m_status;
   QString m_currentFile;

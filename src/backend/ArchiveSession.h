@@ -50,7 +50,30 @@ struct OperationResult
   quint64 folders = 0;
   quint64 unpackedSize = 0;
   quint64 packedSize = 0;
+  // Items that were skipped or damaged.  An operation can finish (ok) and
+  // still have errors, for example when one source file was unreadable; never
+  // delete source files unless this is zero.
+  quint64 errors = 0;
+  bool wrongPassword = false;
 };
+
+// Totals over every item of an archive.
+struct ArchiveSummary
+{
+  quint64 files = 0;
+  quint64 folders = 0;
+  quint64 unpackedSize = 0;
+  quint64 archiveSize = 0; // on disk, all volumes the engine opened
+  quint64 encryptedFiles = 0;
+  int volumes = 1;
+  bool solid = false;
+  QStringList methods;
+  QString comment;
+  QDateTime newest;
+};
+
+// Joins the first few messages into text for a dialog or a notification.
+QString summarizeMessages(const QStringList &messages, int limit = 8);
 
 class ArchiveSession
 {
@@ -72,9 +95,15 @@ public:
   QString archivePath() const;
   QString formatName() const;
   QString password() const;
+  // Problems the engine noticed while opening (truncated file, bad headers).
+  QStringList openWarnings() const;
+  ArchiveSummary summary() const;
   QString currentPath() const;
   QString relativePath() const;
   QStringList breadcrumbs() const;
+
+  // True for photos.tar.gz and friends: a compressor whose only item is a tar.
+  bool isCompressedTar() const;
 
   int itemCount() const;
   ArchiveEntryInfo item(int index) const;

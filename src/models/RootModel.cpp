@@ -1,8 +1,28 @@
 #include "RootModel.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QLocale>
 #include <QStandardPaths>
+
+// Leaves out what the system mounts for itself: snaps, RAM disks, /boot.
+static bool isUserVolume(const QStorageInfo &volume)
+{
+  const QString path = volume.rootPath();
+  if (path == QLatin1String("/") || path.startsWith(QLatin1String("/media/")) ||
+      path.startsWith(QLatin1String("/run/media/")) || path.startsWith(QLatin1String("/mnt")))
+    return true;
+  static const QStringList types = {QStringLiteral("squashfs"), QStringLiteral("tmpfs"), QStringLiteral("devtmpfs"),
+                                    QStringLiteral("ramfs"), QStringLiteral("overlay"), QStringLiteral("efivarfs"),
+                                    QStringLiteral("autofs"), QStringLiteral("fuse.portal"),
+                                    QStringLiteral("fuse.gvfsd-fuse")};
+  if (types.contains(QString::fromLatin1(volume.fileSystemType())))
+    return false;
+  for (const char *prefix : {"/snap", "/var/snap", "/run", "/boot", "/sys", "/proc", "/dev", "/var/lib"})
+    if (path == QLatin1String(prefix) || path.startsWith(QLatin1String(prefix) + QLatin1Char('/')))
+      return false;
+  return true;
+}
 
 RootModel::RootModel(QObject *parent) : QAbstractTableModel(parent) { refresh(); }
 
@@ -10,25 +30,48 @@ void RootModel::refresh()
 {
   beginResetModel();
   m_items.clear();
-  Item home;
-  home.name = RootModel::tr("Home");
-  home.path = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
-  home.fs = QStringLiteral("home");
-  home.root = false;
-  m_items.append(home);
+  // The folders archives usually come from and go to.
+  const struct
+  {
+    QStandardPaths::StandardLocation location;
+    const char *icon;
+  } places[] = {{QStandardPaths::HomeLocation, "user-home"},
+                {QStandardPaths::DesktopLocation, "user-desktop"},
+                {QStandardPaths::DownloadLocation, "folder-download"},
+                {QStandardPaths::DocumentsLocation, "folder-documents"},
+                {QStandardPaths::PicturesLocation, "folder-pictures"},
+                {QStandardPaths::MusicLocation, "folder-music"},
+                {QStandardPaths::MoviesLocation, "folder-videos"}};
+  QStringList seen;
+  for (const auto &place : places)
+  {
+    Item it;
+    it.path = QStandardPaths::writableLocation(place.location);
+    // A missing user folder points at the home folder.
+    if (it.path.isEmpty() || seen.contains(it.path) || !QFileInfo(it.path).isDir())
+      continue;
+    seen << it.path;
+    it.name = place.location == QStandardPaths::HomeLocation ? RootModel::tr("Home")
+                                                             : QFileInfo(it.path).fileName();
+    it.fs = RootModel::tr("Folder");
+    it.icon = QLatin1String(place.icon);
+    m_items.append(it);
+  }
 
   const auto volumes = QStorageInfo::mountedVolumes();
   for (const QStorageInfo &v : volumes)
   {
-    if (!v.isValid() || !v.isReady())
+    if (!v.isValid() || !v.isReady() || !isUserVolume(v))
       continue;
     Item it;
-    it.name = v.displayName().isEmpty() ? v.rootPath() : v.displayName();
     it.path = v.rootPath();
+    it.name = v.displayName();
+    if (it.name.isEmpty() || it.name == it.path) // a volume without a label
+      it.name = v.isRoot() ? RootModel::tr("File System") : QFileInfo(it.path).fileName();
     it.fs = QString::fromUtf8(v.fileSystemType());
     it.total = quint64(v.bytesTotal());
     it.free = quint64(v.bytesAvailable());
-    it.root = v.rootPath() == QLatin1String("/");
+    it.icon = v.isReadOnly() ? QStringLiteral("media-optical") : QStringLiteral("drive-harddisk");
     m_items.append(it);
   }
   endResetModel();
@@ -61,7 +104,7 @@ QVariant RootModel::data(const QModelIndex &index, int role) const
   }
   else if (role == Qt::DecorationRole && index.column() == ColumnName)
   {
-    return QIcon::fromTheme(it.root ? QStringLiteral("drive-harddisk") : QStringLiteral("folder"));
+    return QIcon::fromTheme(it.icon, QIcon::fromTheme(QStringLiteral("folder")));
   }
   else if (role == Qt::UserRole)
   {
@@ -76,7 +119,10 @@ QVariant RootModel::data(const QModelIndex &index, int role) const
 
 QVariant RootModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-  if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return QVariant();
+  if (orientation != Qt::Horizontal) return QVariant();
+  if (role == Qt::TextAlignmentRole && (section == ColumnTotal || section == ColumnFree))
+    return int(Qt::AlignRight | Qt::AlignVCenter);
+  if (role != Qt::DisplayRole) return QVariant();
   switch (section)
   {
     case ColumnName: return RootModel::tr("Name");

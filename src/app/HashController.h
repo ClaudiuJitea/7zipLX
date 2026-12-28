@@ -19,10 +19,16 @@ public:
   HashController(QWidget *parent, OperationRunner *runner, PromptDispatcher *prompts);
 
   void promptAndHash(FilePanel *panel);
+  // method: a hash name, or empty for all common ones at once.
   void hashSelection(FilePanel *panel, const QString &method);
 
+  // Checksum lists that sha256sum and friends understand.  Return the path of
+  // the list that was written, or an empty string.
+  QString createChecksumFile(FilePanel *panel);
+  void verifyChecksumFile(const QString &path);
+
 private:
-  void showResult(const QString &method, const QString &title, const QStringList &lines);
+  void showResult(const QString &title, const QStringList &lines);
 
   QWidget *m_parent = nullptr;
   OperationRunner *m_runner = nullptr;

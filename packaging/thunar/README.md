@@ -1,17 +1,15 @@
 # Thunar custom actions
 
-Thunar does not read custom actions from a system-wide directory. Run
-`/usr/share/7ziplx/install-file-manager-actions.sh` as your desktop user to
-merge the actions below into `~/.config/Thunar/uca.xml` (run it again with
-`--remove` to take them out), or add them under **Edit → Configure custom
-actions**:
+Thunar reads custom actions from one file per user, `~/.config/Thunar/uca.xml`,
+which replaces the system-wide file as a whole. A package therefore cannot add
+entries for everybody. Turn them on in 7zipLX under **Tools → Options →
+Integration → Thunar**, or run:
 
-| Name | Command | Appears for |
-|---|---|---|
-| 7-Zip: Extract Here | `7ziplx --extract-here %F` | Archives |
-| 7-Zip: Extract to Folder | `7ziplx --extract-to-folder %F` | Archives |
-| 7-Zip: Extract Files… | `7ziplx --extract %F` | Archives |
-| 7-Zip: Test Archive | `7ziplx --test %F` | Archives |
-| 7-Zip: Add to Archive… | `7ziplx --add %F` | Any files and folders |
-| 7-Zip: Compress to 7z | `7ziplx --compress --format 7z %F` | Any files and folders |
-| 7-Zip: Compress to zip | `7ziplx --compress --format zip %F` | Any files and folders |
+```bash
+7ziplx --install-menus      # and --remove-menus
+```
+
+Your own actions are kept, a first change saves `uca.xml.7ziplx.bak`, and a user
+without the file gets the system's default actions along with 7zipLX's. Thunar
+4.18 and newer shows a **7-Zip** submenu; older versions list the entries as
+"7-Zip: Extract Here" and so on.

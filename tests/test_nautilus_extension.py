@@ -1,9 +1,14 @@
-"""Checks the Nautilus extension's menus and commands without Nautilus.
+"""Checks the Nautilus extensions' menus and commands without Nautilus.
 
-Run: python3 -I tests/test_nautilus_extension.py packaging/nautilus/7ziplx.py
+Run: python3 -I tests/test_nautilus_extension.py packaging/nautilus/7ziplx.py \\
+         [nautilus_extension_host lib7ziplx-nautilus.so]
+
+With the last two arguments the native extension has to offer exactly the same
+menu as the Python one for every selection used here.
 """
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -44,6 +49,9 @@ class FakeFile:
     def get_uri(self):
         return "file://" + quote(self.path)
 
+    def get_activation_uri(self):
+        return self.get_uri()
+
 
 def load_extension(path):
     class FakeGObject:
@@ -78,6 +86,7 @@ class ExtensionTest(unittest.TestCase):
         os.mkdir(self.root)
         self.launched = []
         self.ext._run = lambda *args: self.launched.append(list(args))
+        self.ext._native_installed = lambda: False
 
     def tearDown(self):
         self.dir.cleanup()
@@ -97,18 +106,41 @@ class ExtensionTest(unittest.TestCase):
         if not items:
             return None
         self.assertEqual(items[0].label, "7-Zip")
+        self.compare_native(items[0].submenu.items, paths)
         return {item.label: item for item in items[0].submenu.items}
+
+    def compare_native(self, items, paths):
+        if len(sys.argv) < 4:
+            return
+        stub = os.path.join(self.dir.name, "bin")
+        os.makedirs(stub, exist_ok=True)
+        program = os.path.join(stub, "7ziplx")
+        with open(program, "w") as handle:
+            handle.write("#!/bin/sh\n")
+        os.chmod(program, 0o755)
+        uris = [FakeFile(p).get_uri() + ("/" if os.path.isdir(p) else "") for p in paths]
+        result = subprocess.run([sys.argv[2], sys.argv[3], *uris], capture_output=True, text=True,
+                                env=dict(os.environ, PATH=stub, G_DEBUG="fatal-warnings", LC_ALL="C.UTF-8"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launched, self.launched = self.launched, []
+        expected = [["7-Zip"]]
+        for item in items:
+            item.activate()
+            expected.append([item.label, "7ziplx", *self.launched.pop()])
+        self.launched = launched
+        self.assertEqual([line.split("\t") for line in result.stdout.splitlines()], expected)
 
     def test_archive_selection(self):
         deb = self.touch("7ziplx_0.5.0-1_amd64.deb")
         menu = self.menu_for(deb)
         self.assertEqual(list(menu), [
-            "Open in 7zipLX", "Extract Files…", "Extract Here",
-            "Extract to \"7ziplx_0.5.0-1_amd64/\"", "Test Archive",
-            "Add to Archive…", "Add to \"7ziplx_0.5.0-1_amd64.7z\"",
-            "Add to \"7ziplx_0.5.0-1_amd64.zip\""])
+            "Open in 7zipLX", "Extract Files…", "Extract Here", "Extract Here (Smart Folder)",
+            "Extract to \"7ziplx__0.5.0-1__amd64/\"", "Test Archive",
+            "Add to Archive…", "Add to \"7ziplx__0.5.0-1__amd64.7z\"",
+            "Add to \"7ziplx__0.5.0-1__amd64.zip\"", "Add to \"7ziplx__0.5.0-1__amd64.tar.gz\"",
+            "Show Hashes…", "Create SHA-256 Checksum File"])
         menu["Extract Here"].activate()
-        menu["Extract to \"7ziplx_0.5.0-1_amd64/\""].activate()
+        menu["Extract to \"7ziplx__0.5.0-1__amd64/\""].activate()
         menu["Open in 7zipLX"].activate()
         self.assertEqual(self.launched, [["--extract-here", deb], ["--extract-to-folder", deb], [deb]])
 
@@ -126,7 +158,9 @@ class ExtensionTest(unittest.TestCase):
         a = self.touch("report.txt")
         folder = self.touch("photos/")
         menu = self.menu_for(a, folder)
-        self.assertEqual(list(menu), ["Add to Archive…", "Add to \"Downloads.7z\"", "Add to \"Downloads.zip\""])
+        self.assertEqual(list(menu), [
+            "Add to Archive…", "Add to \"Downloads.7z\"", "Add to \"Downloads.zip\"",
+            "Add to \"Downloads.tar.gz\"", "Show Hashes…", "Create SHA-256 Checksum File"])
         menu["Add to \"Downloads.zip\""].activate()
         self.assertEqual(self.launched, [["--compress", "--format", "zip", a, folder]])
 
@@ -134,6 +168,27 @@ class ExtensionTest(unittest.TestCase):
         menu = self.menu_for(self.touch("a.zip"), self.touch("notes.txt"))
         self.assertNotIn("Extract Here", menu)
         self.assertIn("Add to Archive…", menu)
+
+    def test_checksum_lists_can_be_verified(self):
+        for name in ("photos.zip.sha256", "SHA256SUMS", "md5sums.txt", "Release.SHA1"):
+            path = self.touch(name)
+            menu = self.menu_for(path)
+            self.assertIn("Verify Checksums", menu, name)
+            self.assertNotIn("Create SHA-256 Checksum File", menu)
+            self.launched.clear()
+            menu["Verify Checksums"].activate()
+            self.assertEqual(self.launched, [["--verify", path]])
+        self.assertNotIn("Verify Checksums", self.menu_for(self.touch("notes-sha256.txt")))
+
+    def test_names_that_are_hard_to_show(self):
+        for name in ("a_b.part1.rar", "disk.7z.001", "x" * 90 + ".tar.gz", ".hidden", "no-extension",
+                     "ș" * 60 + ".zip", "quote\".zip", "APP.JAR", "old.r00", "folder.d/"):
+            self.assertIsNotNone(self.menu_for(self.touch(name)), name)
+
+    def test_silent_when_the_native_extension_is_installed(self):
+        self.ext._native_installed = lambda: True
+        provider = self.ext.SevenZipLXMenu()
+        self.assertEqual(provider.get_file_items([FakeFile(self.touch("a.zip"))]), [])
 
     def test_names(self):
         ext = self.ext

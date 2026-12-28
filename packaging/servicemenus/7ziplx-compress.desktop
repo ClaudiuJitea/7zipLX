@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Service
 MimeType=all/all;
-Actions=add;compress7z;compressZip;
+Actions=add;compress-7z;compress-zip;compress-tar-gz;hash;checksum;
+Icon=7ziplx
 X-KDE-Priority=TopLevel
 X-KDE-Submenu=7-Zip
 
@@ -10,12 +11,27 @@ Name=Add to Archive…
 Icon=archive-insert
 Exec=7ziplx --add %F
 
-[Desktop Action compress7z]
+[Desktop Action compress-7z]
 Name=Compress to 7z
 Icon=archive-insert
 Exec=7ziplx --compress --format 7z %F
 
-[Desktop Action compressZip]
+[Desktop Action compress-zip]
 Name=Compress to zip
 Icon=archive-insert
 Exec=7ziplx --compress --format zip %F
+
+[Desktop Action compress-tar-gz]
+Name=Compress to tar.gz
+Icon=archive-insert
+Exec=7ziplx --compress --format tar.gz %F
+
+[Desktop Action hash]
+Name=Show Hashes…
+Icon=accessories-calculator
+Exec=7ziplx --hash %F
+
+[Desktop Action checksum]
+Name=Create SHA-256 Checksum File
+Icon=document-new
+Exec=7ziplx --checksum sha256 %F

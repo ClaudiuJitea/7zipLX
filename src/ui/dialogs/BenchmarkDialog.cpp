@@ -9,6 +9,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QThread>
 #include <QVBoxLayout>
 
 BenchmarkDialog::BenchmarkDialog(QWidget *parent) : QDialog(parent)
@@ -43,7 +44,7 @@ BenchmarkDialog::BenchmarkDialog(QWidget *parent) : QDialog(parent)
   form->addRow(BenchmarkDialog::tr("Dictionary:"), m_dictionary);
   m_threads = new QSpinBox(this);
   m_threads->setRange(1, 256);
-  m_threads->setValue(1);
+  m_threads->setValue(qMax(1, QThread::idealThreadCount()));
   form->addRow(BenchmarkDialog::tr("Threads:"), m_threads);
   m_iterations = new QSpinBox(this);
   m_iterations->setRange(1, 20);

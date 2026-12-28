@@ -23,6 +23,15 @@ class QToolButton;
 class QTemporaryDir;
 class FileView;
 
+// An archive that was taken out of another one, ready to be shown.
+struct NestedArchive
+{
+  std::shared_ptr<QTemporaryDir> temp; // holds the extracted file
+  std::unique_ptr<ArchiveSession> session;
+  QString name;
+  OperationResult result;
+};
+
 class FilePanel : public QWidget
 {
   Q_OBJECT
@@ -40,11 +49,28 @@ public:
   void setFlatMode(bool flat);
   bool openArchive(const QString &path, ProgressState *progress, PromptDispatcher *prompts,
                    QString *error, const QString &password = QString(), const QString &formatHint = QString());
+  // Opening an archive can take long (big directories, slow disks, solid
+  // blocks), so the window opens sessions on a worker thread and then shows
+  // them.  openArchive() and openNestedArchive() do both steps in one call.
+  void showArchive(std::unique_ptr<ArchiveSession> session);
+  static NestedArchive extractNestedArchive(ArchiveSession *parent, int item, const QString &formatHint,
+                                            ProgressState *progress, PromptDispatcher *prompts);
+  bool showNestedArchive(NestedArchive nested);
   bool openNestedArchive(int row, ProgressState *progress, PromptDispatcher *prompts, QString *error,
                          const QString &formatHint = QString());
   void closeArchive();
+  // Closes the archive and shows the folder that contains it, with the archive
+  // selected, like 7-Zip File Manager does.
+  void leaveArchive();
   void refresh();
   bool goUp();
+  bool canGoBack() const;
+  bool canGoForward() const { return !m_forward.isEmpty(); }
+  void goBack();
+  void goForward();
+  // Opens what was typed or picked in the path bar: a folder, an archive file
+  // or a path inside one.
+  void navigateTo(const QString &text);
   void focusView();
   void focusPathBar();
   bool enterArchivePath(const QString &relativePath);
@@ -112,6 +138,7 @@ signals:
   void statusMessage(const QString &message);
   void filesMovedExternally(const QStringList &paths);
   void nestedArchiveRequested(int row);
+  void fileActivated(); // a file inside an archive that is not an archive
   void contextMenuRequested(const QPoint &globalPos);
   void transferRequested(const PanelTransfer &transfer, const PanelDropTarget &target, Qt::DropAction action);
   void focusOtherPanelRequested();
@@ -160,7 +187,11 @@ private:
   QVector<std::shared_ptr<QTemporaryDir>> m_archiveTemps;
   QString m_archiveRootDisplay;
   RootModel *m_rootModel = nullptr;
+  QStringList m_back;    // local folders visited before
+  QStringList m_forward;
+  bool m_travelling = false;
   QComboBox *m_pathBar = nullptr;
+  QToolButton *m_backButton = nullptr;
   QToolButton *m_upButton = nullptr;
   QToolButton *m_refreshButton = nullptr;
   QTableView *m_view = nullptr;

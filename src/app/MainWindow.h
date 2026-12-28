@@ -6,6 +6,8 @@
 #include <memory>
 
 #include "backend/ArchiveSession.h"
+#include "backend/CompressOperation.h"
+#include "backend/ExtractArchive.h"
 #include "ui/widgets/PanelTransfer.h"
 
 class FilePanel;
@@ -18,6 +20,7 @@ class TransferController;
 class QSplitter;
 class QLabel;
 class QAction;
+class QMenu;
 
 class MainWindow : public QMainWindow
 {
@@ -27,6 +30,8 @@ public:
   ~MainWindow() override;
 
   void openPath(const QString &path);
+  // The first path in the left panel, the second in the right one.
+  void openPaths(const QStringList &paths);
   void setTwoPanels(bool show);
   bool twoPanels() const { return m_twoPanels; }
 
@@ -59,7 +64,13 @@ private slots:
   void diffSelected();
   void showProperties();
   void addFavorite();
+  void removeFavorite();
   void clearFavorites();
+  void showArchiveInfo();
+  void showInFileManager();
+  void copyPath();
+  void createChecksumFile();
+  void verifyChecksumFile();
   void showOptions();
   void showBenchmark();
   void clipboardCopy();
@@ -96,8 +107,16 @@ private:
   void openInside(const QString &formatHint);
   void openCurrentArchiveInside(const QString &formatHint);
   void openOutside();
-  enum class LocalExtract { Here, ToFolders, Dialog };
-  void extractHere(bool toFolder = false);
+  bool openArchiveFile(const QString &path, const QString &formatHint = QString());
+  bool openNested(FilePanel *panel, int item, const QString &formatHint);
+  void openLocalFile(const QString &path);
+  void addRecentArchive(const QString &path);
+  void fillRecentMenu();
+  bool reportResult(const OperationResult &result, const QString &failure, const QString &warning);
+  void createArchiveFrom(const QStringList &files, const CreateArchiveOptions &options);
+  enum class LocalExtract { Here, Smart, ToFolders, Dialog };
+  void extractHere(LocalExtract mode);
+  bool extractFromOpenArchive(const QVector<int> &rows, const ArchiveExtractOptions &options);
   void extractLocalArchives(LocalExtract mode);
   void refreshPanelsShowing(const QString &dir);
   void testLocalArchives();
@@ -114,6 +133,14 @@ private:
   QSplitter *m_splitter = nullptr;
   QLabel *m_status = nullptr;
   PromptDispatcher *m_prompts = nullptr;
+  QMenu *m_recentMenu = nullptr;
+  QAction *m_showInFilesAction = nullptr;
+  QAction *m_backAction = nullptr;
+  QAction *m_forwardAction = nullptr;
+  QAction *m_infoAction = nullptr;
+  QAction *m_extractHereAction = nullptr;
+  QAction *m_extractSmartAction = nullptr;
+  QAction *m_extractToFolderAction = nullptr;
   QAction *m_extractAction = nullptr;
   QAction *m_testAction = nullptr;
   QAction *m_addAction = nullptr;

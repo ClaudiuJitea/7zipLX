@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Compress to 7z
+Tooltip=Create a 7z archive
+Icon=archive-insert
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --compress --format 7z %F
+Schemes=file;

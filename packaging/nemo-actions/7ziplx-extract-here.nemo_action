@@ -4,5 +4,5 @@ Comment=Extract into this folder
 Exec=7ziplx --extract-here %F
 Icon-Name=archive-extract
 Selection=notnone
-Extensions=7z;zip;zipx;rar;tar;gz;tgz;bz2;tbz2;xz;txz;zst;tzst;lzma;z;cab;iso;wim;arj;lzh;cpio;rpm;deb;jar;apk;xar;pkg;dmg;squashfs;001;
+Extensions=.7z;.zip;.zipx;.rar;.r00;.tar;.gz;.gzip;.tgz;.tpz;.bz2;.bzip2;.tbz;.tbz2;.xz;.txz;.zst;.tzst;.lzma;.lzma86;.z;.taz;.cab;.iso;.udf;.wim;.swm;.esd;.arj;.lzh;.lha;.cpio;.rpm;.deb;.udeb;.ar;.jar;.xpi;.apk;.xar;.pkg;.dmg;.squashfs;.cramfs;.ova;.001;.z01;
 Quote=double

@@ -37,6 +37,7 @@ endforeach()
 foreach(_patch_file
   0001-agent-posix.patch
   0002-update-path-prefix.patch
+  0003-agent-relative-links.patch
 )
   set(_patch "${CMAKE_CURRENT_LIST_DIR}/../patches/7zip/${_patch_file}")
   execute_process(

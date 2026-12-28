@@ -7,10 +7,14 @@
 #include <QQueue>
 #include <QTemporaryDir>
 
+#include <functional>
+
 #include "backend/ArchiveSession.h"
 #include "backend/ArchiveTypes.h"
 #include "backend/ArchiveWriteBack.h"
+#include "backend/ChecksumFile.h"
 #include "backend/CompressOperation.h"
+#include "backend/ExtractArchive.h"
 #include "backend/HashOperation.h"
 #include "backend/LocalFileOperation.h"
 #include "backend/ProgressState.h"
@@ -98,6 +102,7 @@ private slots:
   void nestedWriteBack();
   void singleFileCompressorRebuild();
   void pathTraversalIsContained();
+  void relativeLinksStayInside();
   void streamedArchiveHash();
   void localCopyAndMove();
   void quickArchiveNaming_data();
@@ -109,6 +114,22 @@ private slots:
   void archiveTypesAndFolderNames();
   void splitAndCombineStream();
   void shellCommandSplitting();
+  void damagedArchiveFailsTest_data();
+  void damagedArchiveFailsTest();
+  void truncatedArchiveFailsTest();
+  void wrongPasswordIsReported();
+  void unreadableFileIsSkipped_data();
+  void unreadableFileIsSkipped();
+  void tarballRoundTrip_data();
+  void tarballRoundTrip();
+  void tarballUpdateKeepsOldItems();
+  void tarballKeepsSymlinks();
+  void linkLoopsAreStoredAsLinks();
+  void smartExtraction();
+  void archiveKinds();
+  void archiveVolumeSets();
+  void checksumFiles();
+  void checksumFileFormats();
 
 private:
   QString makeArchive(const QString &name, const QStringList &sourcePaths,
@@ -479,6 +500,61 @@ void ArchiveOperationsTest::pathTraversalIsContained()
   QFile::remove(absoluteTarget);
 }
 
+void ArchiveOperationsTest::relativeLinksStayInside()
+{
+  const QString base = testDir();
+  const QString output = base + QStringLiteral("/out");
+  QVERIFY(QDir().mkpath(output));
+  QVERIFY(writeFile(base + QStringLiteral("/secret/key.txt"), "secret"));
+  const auto extract = [&](const QString &name, const std::function<void(QByteArray *)> &fill) {
+    QByteArray tar;
+    fill(&tar);
+    tar.append(QByteArray(1024, '\0'));
+    writeFile(base + QLatin1Char('/') + name, tar);
+    ArchiveExtractOptions options;
+    options.outputDir = output;
+    options.overwriteMode = 1;
+    return extractArchiveFile(base + QLatin1Char('/') + name, options, nullptr, &m_prompts);
+  };
+  const auto linked = [&](const char *path) {
+    return QFileInfo(output + QLatin1Char('/') + QLatin1String(path)).isSymLink();
+  };
+
+  // What ordinary Linux archives contain.
+  const OperationResult good = extract(QStringLiteral("good.tar"), [](QByteArray *tar) {
+    tarWriteEntry(tar, "app/lib/tool.sh", {}, '0', "tool");
+    tarWriteEntry(tar, "app/bin/tool", "../lib/tool.sh", '2', {});
+    tarWriteEntry(tar, "app/a/b/c/lib", "../../../lib", '2', {});
+  });
+  QVERIFY2(good.ok, qPrintable(good.error));
+  QCOMPARE(readFile(output + QStringLiteral("/app/bin/tool")), QByteArray("tool"));
+  QCOMPARE(readFile(output + QStringLiteral("/app/a/b/c/lib/tool.sh")), QByteArray("tool"));
+
+  // Targets outside the output folder, directly or by way of a link that an
+  // earlier archive left behind.
+  const OperationResult bad = extract(QStringLiteral("bad.tar"), [](QByteArray *tar) {
+    tarWriteEntry(tar, "up", "../secret", '2', {});
+    tarWriteEntry(tar, "app/up2", "../../secret", '2', {});
+    tarWriteEntry(tar, "app/dots", "lib/../../../secret", '2', {});
+    tarWriteEntry(tar, "app/absolute", "/etc", '2', {});
+    tarWriteEntry(tar, "app/a/b/c/lib/hop", "../../../../secret", '2', {});
+    tarWriteEntry(tar, "app/a/b/hop2", "c/lib/tool.sh", '2', {});
+  });
+  QVERIFY(!bad.ok); // and says so
+  for (const char *path : {"up", "app/up2", "app/dots", "app/lib/hop", "app/a/b/hop2"})
+    QVERIFY2(!linked(path), path);
+  const QString canonicalOut = QFileInfo(output).canonicalFilePath() + QLatin1Char('/');
+  QDirIterator it(output, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System | QDir::Hidden,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext())
+  {
+    const QFileInfo info(it.next());
+    if (info.isSymLink() && info.exists())
+      QVERIFY2((info.canonicalFilePath() + QLatin1Char('/')).startsWith(canonicalOut), qPrintable(info.filePath()));
+  }
+  QCOMPARE(readFile(base + QStringLiteral("/secret/key.txt")), QByteArray("secret"));
+}
+
 void ArchiveOperationsTest::streamedArchiveHash()
 {
   const QString source = testDir();
@@ -757,6 +833,327 @@ void ArchiveOperationsTest::shellCommandSplitting()
   bool ok = true;
   QVERIFY(splitShellCommand(QStringLiteral("broken 'quote"), &ok).isEmpty());
   QVERIFY(!ok);
+}
+
+
+static void corrupt(const QString &path, qint64 offset)
+{
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::ReadWrite));
+  QVERIFY(file.seek(offset));
+  QCOMPARE(file.write(QByteArray(8, '\xff')), 8);
+}
+
+static QByteArray noisyData()
+{
+  QByteArray data;
+  quint32 x = 12345;
+  for (int i = 0; i < 100000; ++i)
+  {
+    x = x * 1103515245u + 12345u;
+    data += char(x >> 16);
+  }
+  return data;
+}
+
+void ArchiveOperationsTest::damagedArchiveFailsTest_data()
+{
+  QTest::addColumn<QString>("format");
+  for (const char *format : {"7z", "zip", "gz", "xz"})
+    QTest::newRow(format) << QString::fromLatin1(format);
+}
+
+void ArchiveOperationsTest::damagedArchiveFailsTest()
+{
+  QFETCH(QString, format);
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/data.bin"), noisyData()));
+  const QString archive = makeArchive(QStringLiteral("damaged.") + format, {dir + QStringLiteral("/data.bin")}, format);
+  QVERIFY(!archive.isEmpty());
+  QVERIFY(testArchiveFile(archive, nullptr, &m_prompts).ok);
+  corrupt(archive, 50000);
+
+  const OperationResult tested = testArchiveFile(archive, nullptr, &m_prompts);
+  QVERIFY2(!tested.ok, "a damaged archive must not pass the test");
+  QVERIFY(tested.errors > 0);
+  QVERIFY2(tested.error.contains(QStringLiteral("data.bin")) || !tested.messages.isEmpty(), qPrintable(tested.error));
+
+  ArchiveExtractOptions options;
+  options.outputDir = testDir();
+  const OperationResult extracted = extractArchiveFile(archive, options, nullptr, &m_prompts);
+  QVERIFY(!extracted.ok);
+}
+
+void ArchiveOperationsTest::truncatedArchiveFailsTest()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/data.bin"), noisyData()));
+  const QString archive = makeArchive(QStringLiteral("truncated.tar"), {dir + QStringLiteral("/data.bin")}, QStringLiteral("tar"));
+  QVERIFY(!archive.isEmpty());
+  QVERIFY(QFile::resize(archive, 60000));
+  const OperationResult tested = testArchiveFile(archive, nullptr, &m_prompts);
+  QVERIFY(!tested.ok);
+}
+
+void ArchiveOperationsTest::wrongPasswordIsReported()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/secret.txt"), "top secret contents"));
+  for (const QString &format : {QStringLiteral("7z"), QStringLiteral("zip")})
+  {
+    const QString archive = makeArchive(QStringLiteral("locked.") + format, {dir + QStringLiteral("/secret.txt")},
+                                        format, QStringLiteral("right"));
+    QVERIFY(!archive.isEmpty());
+    ArchiveExtractOptions options;
+    options.outputDir = testDir();
+    options.password = QStringLiteral("wrong");
+    const OperationResult result = extractArchiveFile(archive, options, nullptr, &m_prompts);
+    QVERIFY2(!result.ok, qPrintable(format));
+    QVERIFY2(result.wrongPassword, qPrintable(result.error));
+    options.password = QStringLiteral("right");
+    options.overwriteMode = 1;
+    QVERIFY(extractArchiveFile(archive, options, nullptr, &m_prompts).ok);
+    QCOMPARE(readFile(options.outputDir + QStringLiteral("/secret.txt")), QByteArray("top secret contents"));
+  }
+}
+
+void ArchiveOperationsTest::unreadableFileIsSkipped_data()
+{
+  QTest::addColumn<QString>("extension");
+  for (const char *extension : {"7z", "zip", "tar", "tar.gz"})
+    QTest::newRow(extension) << QString::fromLatin1(extension);
+}
+
+void ArchiveOperationsTest::unreadableFileIsSkipped()
+{
+  QFETCH(QString, extension);
+  const QString dir = testDir();
+  const QString good = dir + QStringLiteral("/good.txt");
+  const QString locked = dir + QStringLiteral("/locked.txt");
+  QVERIFY(writeFile(good, "good"));
+  QVERIFY(writeFile(locked, "locked"));
+  QVERIFY(QFile::setPermissions(locked, QFileDevice::Permissions()));
+  if (QFile probe(locked); probe.open(QIODevice::ReadOnly))
+    QSKIP("running with permission to read everything");
+
+  CompressOptions options;
+  options.archivePath = testDir() + QStringLiteral("/partial.") + extension;
+  applyArchiveKind(options, archiveKindForExtension(extension));
+  const OperationResult result = compressFiles({good, locked}, options, nullptr, &m_prompts);
+  QVERIFY2(result.ok, qPrintable(result.error));
+  QCOMPARE(result.errors, quint64(1));
+  QVERIFY(summarizeMessages(result.messages).contains(QStringLiteral("locked.txt")));
+
+  ArchiveExtractOptions extract;
+  extract.outputDir = testDir();
+  QVERIFY(extractArchiveFile(options.archivePath, extract, nullptr, &m_prompts).ok);
+  QCOMPARE(QDir(extract.outputDir).entryList(QDir::Files), QStringList{QStringLiteral("good.txt")});
+}
+
+void ArchiveOperationsTest::tarballRoundTrip_data()
+{
+  QTest::addColumn<QString>("fileName");
+  for (const char *name : {"photos.tar.gz", "photos.tgz", "photos.tar.bz2", "photos.tar.xz", "photos.txz"})
+    QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void ArchiveOperationsTest::tarballRoundTrip()
+{
+  QFETCH(QString, fileName);
+  const QString dir = testDir() + QStringLiteral("/photos");
+  QVERIFY(writeFile(dir + QStringLiteral("/a.txt"), "alpha"));
+  QVERIFY(writeFile(dir + QStringLiteral("/sub/b.txt"), "beta"));
+  const QString outDir = testDir();
+  CompressOptions options;
+  options.archivePath = outDir + QLatin1Char('/') + fileName;
+  applyArchiveKind(options, archiveKindForFileName(fileName));
+  QVERIFY(!options.tarCompressor.isEmpty());
+  const OperationResult packed = compressFiles({dir}, options, nullptr, &m_prompts);
+  QVERIFY2(packed.ok, qPrintable(packed.error));
+  // No temporary files are left next to the archive.
+  QCOMPARE(QDir(outDir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{fileName});
+
+  ArchiveExtractOptions extract;
+  extract.outputDir = testDir();
+  const OperationResult unpacked = extractArchiveFile(options.archivePath, extract, nullptr, &m_prompts);
+  QVERIFY2(unpacked.ok, qPrintable(unpacked.error));
+  QCOMPARE(readFile(extract.outputDir + QStringLiteral("/photos/a.txt")), QByteArray("alpha"));
+  QCOMPARE(readFile(extract.outputDir + QStringLiteral("/photos/sub/b.txt")), QByteArray("beta"));
+  QCOMPARE(QDir(extract.outputDir).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+           QStringList{QStringLiteral("photos")});
+}
+
+void ArchiveOperationsTest::tarballUpdateKeepsOldItems()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/one.txt"), "one"));
+  QVERIFY(writeFile(dir + QStringLiteral("/two.txt"), "two"));
+  CompressOptions options;
+  options.archivePath = testDir() + QStringLiteral("/set.tar.gz");
+  applyArchiveKind(options, archiveKindForExtension(QStringLiteral("tar.gz")));
+  QVERIFY(compressFiles({dir + QStringLiteral("/one.txt")}, options, nullptr, &m_prompts).ok);
+  const OperationResult second = compressFiles({dir + QStringLiteral("/two.txt")}, options, nullptr, &m_prompts);
+  QVERIFY2(second.ok, qPrintable(second.error));
+  ArchiveExtractOptions extract;
+  extract.outputDir = testDir();
+  QVERIFY(extractArchiveFile(options.archivePath, extract, nullptr, &m_prompts).ok);
+  QCOMPARE(QDir(extract.outputDir).entryList(QDir::Files),
+           (QStringList{QStringLiteral("one.txt"), QStringLiteral("two.txt")}));
+}
+
+void ArchiveOperationsTest::tarballKeepsSymlinks()
+{
+  const QString dir = testDir() + QStringLiteral("/tree");
+  QVERIFY(writeFile(dir + QStringLiteral("/real.txt"), "real"));
+  QVERIFY(QFile::link(QStringLiteral("real.txt"), dir + QStringLiteral("/link.txt")));
+  CompressOptions options;
+  options.archivePath = testDir() + QStringLiteral("/tree.tar.gz");
+  applyArchiveKind(options, archiveKindForExtension(QStringLiteral("tar.gz")));
+  options.storeSymlinks = true;
+  QVERIFY(compressFiles({dir}, options, nullptr, &m_prompts).ok);
+  ArchiveExtractOptions extract;
+  extract.outputDir = testDir();
+  const OperationResult result = extractArchiveFile(options.archivePath, extract, nullptr, &m_prompts);
+  QVERIFY2(result.ok, qPrintable(result.error));
+  const QFileInfo link(extract.outputDir + QStringLiteral("/tree/link.txt"));
+  QVERIFY(link.isSymLink());
+  QCOMPARE(readFile(link.absoluteFilePath()), QByteArray("real"));
+}
+
+void ArchiveOperationsTest::linkLoopsAreStoredAsLinks()
+{
+  const QString base = testDir();
+  const QString dir = base + QStringLiteral("/tree");
+  QVERIFY(writeFile(dir + QStringLiteral("/a/file.txt"), "content"));
+  QVERIFY(QFile::link(QStringLiteral(".."), dir + QStringLiteral("/a/up")));
+  QVERIFY(QFile::link(dir, base + QStringLiteral("/shortcut")));
+  QVERIFY(shouldStoreSymlinks({dir}));
+  QVERIFY(!shouldStoreSymlinks({base + QStringLiteral("/shortcut")}));
+  for (const QString &extension : {QStringLiteral("7z"), QStringLiteral("zip"), QStringLiteral("tar"),
+                                   QStringLiteral("tar.gz"), QStringLiteral("wim")})
+  {
+    CreateArchiveOptions options;
+    options.archivePath = base + QStringLiteral("/loop.") + extension;
+    options.storeSymlinks = shouldStoreSymlinks({dir});
+    applyArchiveKind(options, archiveKindForExtension(extension));
+    const OperationResult created = createArchive({dir}, options, nullptr, &m_prompts);
+    QVERIFY2(created.ok, qPrintable(extension + created.error));
+    ArchiveExtractOptions extract;
+    extract.outputDir = base + QStringLiteral("/out-") + extension;
+    const OperationResult result = extractArchiveFile(options.archivePath, extract, nullptr, &m_prompts);
+    QVERIFY2(result.ok, qPrintable(extension + result.error));
+    QCOMPARE(readFile(extract.outputDir + QStringLiteral("/tree/a/file.txt")), QByteArray("content"));
+    QVERIFY2(QFileInfo(extract.outputDir + QStringLiteral("/tree/a/up")).isSymLink(), qPrintable(extension));
+  }
+}
+
+void ArchiveOperationsTest::smartExtraction()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/one.txt"), "one"));
+  QVERIFY(writeFile(dir + QStringLiteral("/two.txt"), "two"));
+  QVERIFY(writeFile(dir + QStringLiteral("/folder/three.txt"), "three"));
+  const QString many = makeArchive(QStringLiteral("many.zip"),
+                                   {dir + QStringLiteral("/one.txt"), dir + QStringLiteral("/two.txt")}, QStringLiteral("zip"));
+  const QString single = makeArchive(QStringLiteral("single.zip"), {dir + QStringLiteral("/folder")}, QStringLiteral("zip"));
+  ArchiveExtractOptions options;
+  options.outputDir = testDir();
+  options.smartFolder = true;
+  QString where;
+  QVERIFY(extractArchiveFile(single, options, nullptr, &m_prompts, &where).ok);
+  QCOMPARE(where, options.outputDir);
+  QVERIFY(QFileInfo::exists(options.outputDir + QStringLiteral("/folder/three.txt")));
+  QVERIFY(extractArchiveFile(many, options, nullptr, &m_prompts, &where).ok);
+  QCOMPARE(where, options.outputDir + QStringLiteral("/many"));
+  QVERIFY(QFileInfo::exists(where + QStringLiteral("/two.txt")));
+  // A second run never mixes with the first one.
+  QVERIFY(extractArchiveFile(many, options, nullptr, &m_prompts, &where).ok);
+  QCOMPARE(where, options.outputDir + QStringLiteral("/many (2)"));
+}
+
+void ArchiveOperationsTest::archiveKinds()
+{
+  QCOMPARE(archiveKindForFileName(QStringLiteral("/x/backup.tar.gz")).extension, QStringLiteral("tar.gz"));
+  QCOMPARE(archiveKindForFileName(QStringLiteral("/x/backup.v2.tgz")).extension, QStringLiteral("tar.gz"));
+  QCOMPARE(archiveKindForFileName(QStringLiteral("notes.gz")).extension, QStringLiteral("gz"));
+  QVERIFY(archiveKindForFileName(QStringLiteral("notes.gz")).singleFile);
+  QCOMPARE(archiveKindForFileName(QStringLiteral("a.b.ZIP")).format, QStringLiteral("zip"));
+  QVERIFY(!archiveKindForFileName(QStringLiteral("disk.zst")).isValid());
+  QVERIFY(!archiveKindForFileName(QStringLiteral("README")).isValid());
+  const QStringList writable = SevenZipEngine::instance().updateFormats();
+  for (const ArchiveKind &kind : writableArchiveKinds())
+  {
+    QVERIFY2(writable.contains(kind.format, Qt::CaseInsensitive), qPrintable(kind.format));
+    QVERIFY(kind.compressor.isEmpty() || writable.contains(kind.compressor, Qt::CaseInsensitive));
+  }
+}
+
+void ArchiveOperationsTest::archiveVolumeSets()
+{
+  const QString dir = testDir();
+  for (const char *name : {"a.7z.001", "a.7z.002", "a.7z.txt", "b.part1.rar", "b.part2.rar", "b2.part1.rar",
+                           "c.rar", "c.r00", "c.r01", "d.zip", "d.z01", "e.zip"})
+    QVERIFY(writeFile(dir + QLatin1Char('/') + QString::fromLatin1(name), "x"));
+  const auto names = [&](const char *name) {
+    QStringList out;
+    for (const QString &path : archiveVolumes(dir + QLatin1Char('/') + QString::fromLatin1(name)))
+      out << QFileInfo(path).fileName();
+    out.sort();
+    return out.join(QLatin1Char(' '));
+  };
+  QCOMPARE(names("a.7z.001"), QStringLiteral("a.7z.001 a.7z.002"));
+  QCOMPARE(names("b.part1.rar"), QStringLiteral("b.part1.rar b.part2.rar"));
+  QCOMPARE(names("c.rar"), QStringLiteral("c.r00 c.r01 c.rar"));
+  QCOMPARE(names("d.zip"), QStringLiteral("d.z01 d.zip"));
+  QCOMPARE(names("e.zip"), QStringLiteral("e.zip"));
+}
+
+void ArchiveOperationsTest::checksumFiles()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/a.txt"), "alpha"));
+  QVERIFY(writeFile(dir + QStringLiteral("/sub/new line \n and \\.txt"), "odd name"));
+  const QStringList inputs = {dir + QStringLiteral("/a.txt"), dir + QStringLiteral("/sub")};
+  const QString list = checksumFilePath(inputs, QStringLiteral("SHA256"));
+  QCOMPARE(list, dir + QStringLiteral("/SHA256SUMS"));
+  const OperationResult created = createChecksumFile(inputs, QStringLiteral("SHA256"), list, nullptr);
+  QVERIFY2(created.ok, qPrintable(created.error));
+  QCOMPARE(created.files, quint64(2));
+  QVERIFY(readFile(list).contains(
+      "8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8  a.txt\n"));
+
+  QVector<ChecksumEntry> entries;
+  QVERIFY(verifyChecksumFile(list, &entries, nullptr).ok);
+  QCOMPARE(entries.size(), 2);
+
+  QVERIFY(writeFile(dir + QStringLiteral("/a.txt"), "changed"));
+  entries.clear();
+  const OperationResult failed = verifyChecksumFile(list, &entries, nullptr);
+  QVERIFY(!failed.ok);
+  QCOMPARE(failed.errors, quint64(1));
+  QVERIFY(QFile::remove(dir + QStringLiteral("/a.txt")));
+  entries.clear();
+  QVERIFY(!verifyChecksumFile(list, &entries, nullptr).ok);
+  QVERIFY(std::any_of(entries.cbegin(), entries.cend(), [](const ChecksumEntry &entry) {
+    return entry.state == ChecksumEntry::State::Missing;
+  }));
+}
+
+void ArchiveOperationsTest::checksumFileFormats()
+{
+  const QString dir = testDir();
+  QVERIFY(writeFile(dir + QStringLiteral("/a.txt"), "alpha"));
+  QVERIFY(writeFile(dir + QStringLiteral("/bsd.sha256"),
+                    "SHA256 (a.txt) = 8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8\r\n"));
+  QVERIFY(verifyChecksumFile(dir + QStringLiteral("/bsd.sha256"), nullptr, nullptr).ok);
+  QVERIFY(writeFile(dir + QStringLiteral("/binary.md5"), "2c1743a391305fbf367df8e4f069f9f9 *a.txt\n"));
+  QVERIFY(verifyChecksumFile(dir + QStringLiteral("/binary.md5"), nullptr, nullptr).ok);
+  QVERIFY(writeFile(dir + QStringLiteral("/empty.md5"), "not a checksum list\n"));
+  QVERIFY(!verifyChecksumFile(dir + QStringLiteral("/empty.md5"), nullptr, nullptr).ok);
+  for (const char *name : {"SHA256SUMS", "sha256sums.txt", "photos.zip.sha256", "x.MD5", "x.sha1sum"})
+    QVERIFY2(isChecksumFileName(QString::fromLatin1(name)), name);
+  for (const char *name : {"md5.txt", "x.shaggy", "photos.zip"})
+    QVERIFY2(!isChecksumFileName(QString::fromLatin1(name)), name);
 }
 
 QTEST_MAIN(ArchiveOperationsTest)

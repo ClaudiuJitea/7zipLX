@@ -17,9 +17,13 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMetaMethod>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -36,7 +40,7 @@
 #include <functional>
 
 #include "app/CommandLine.h"
-#include "app/DesktopIntegration.h"
+#include "app/FileManagerMenus.h"
 #include "app/MainWindow.h"
 #include "backend/ArchiveSession.h"
 #include "backend/CompressOperation.h"
@@ -230,6 +234,22 @@ private slots:
   void archiveEditWritesBack();
   void archiveFlatView();
 
+  void tarballOpensDirectly();
+  void archiveInformation();
+  void archiveSortsByColumn_data();
+  void archiveSortsByColumn();
+
+  // New local actions.
+  void smartExtractFromMenu();
+  void compressTarGzFromMenu();
+  void checksumFileFromMenu();
+  void corruptArchiveIsReported();
+  void pathBarOpensFoldersAndArchives();
+  void pathBarWorksAfterClosingArchive();
+  void backAndForward();
+  void recentArchivesAreRemembered();
+  void twoPathsOpenInTwoPanels();
+
   // Toolbar, menu bar and keyboard.
   void toolbarActionsFollowMode();
   void clipboardCopyPaste();
@@ -244,7 +264,15 @@ private slots:
   void cliExtractModes();
   void cliTestReportsResult();
   void cliAddDialog();
+  void cliSmartExtract();
+  void cliTarGzRoundTrip();
+  void cliChecksumsAreVerified();
   void desktopScriptsInstallAndRun();
+  void packagedMenusAreUpToDate();
+  void thunarActionsKeepTheUsersOwn();
+  void nemoLayoutKeepsTheUsersOwn();
+  void userMenusForOtherFileManagers();
+  void scriptsMenuYieldsToTheExtension();
 
 private:
   QString work(const QString &name = QString());
@@ -274,6 +302,8 @@ void MainWindowActionsTest::initTestCase()
 {
   QVERIFY(m_root.isValid());
   QStandardPaths::setTestModeEnabled(true);
+  // Qt creates the trash in this folder, but not the folder itself.
+  QVERIFY(QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)));
   QSettings().clear();
   QString error;
   QVERIFY2(SevenZipEngine::instance().initialize(&error), qPrintable(error));
@@ -794,29 +824,17 @@ void MainWindowActionsTest::createFileNeverTruncates()
 
 void MainWindowActionsTest::deleteMovesToTrash()
 {
-  const QString name = QStringLiteral("trash-me-%1.txt").arg(QCoreApplication::applicationPid());
+  const QString name = QStringLiteral("trash-me.txt");
   QVERIFY(writeFile(work(name), "bye"));
   QVERIFY(writeFile(work(QStringLiteral("stay.txt")), "stay"));
   openFolder(left(), work());
   m_script->expect(QStringLiteral("confirm"), [](QWidget *d) { buttonNamed(d, QStringLiteral("Yes"))->click(); });
   QCOMPARE(menu(left(), name, {QStringLiteral("Move to Trash")}), QString());
-  // Either the trash took it, or the app asked before deleting permanently.
-  QTest::qWait(200);
-  if (QFileInfo::exists(work(name)))
-  {
-    m_script->expect(QStringLiteral("permanent"), [](QWidget *d) { buttonNamed(d, QStringLiteral("Yes"))->click(); });
-    QTest::qWait(200);
-  }
   finishScript();
   QVERIFY(!QFileInfo::exists(work(name)));
   QVERIFY(QFileInfo::exists(work(QStringLiteral("stay.txt"))));
-  // Remove what this test put in the trash.
-  for (const QString &trash : {QDir::homePath() + QStringLiteral("/.local/share/Trash"),
-                               QStringLiteral("/tmp/.Trash-%1").arg(getuid())})
-  {
-    QFile::remove(trash + QStringLiteral("/files/") + name);
-    QFile::remove(trash + QStringLiteral("/info/") + name + QStringLiteral(".trashinfo"));
-  }
+  const QString trash = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Trash/files/");
+  QCOMPARE(readFile(trash + name), QByteArray("bye"));
 }
 
 void MainWindowActionsTest::splitAndCombine()
@@ -1371,19 +1389,22 @@ void MainWindowActionsTest::cliAddDialog()
 void MainWindowActionsTest::desktopScriptsInstallAndRun()
 {
   m_window.reset();
-  const QString dir = DesktopIntegration::scriptsDirectory();
+  using namespace FileManagerMenus;
+  const QString dir = userDirectory(Manager::Nautilus);
   QVERIFY2(dir.contains(QStringLiteral(".qttest")), qPrintable(dir)); // never the real home in tests
   QDir(dir).removeRecursively();
   QDir().mkpath(dir);
   QVERIFY(writeFile(dir + QStringLiteral("/My own script"), "#!/bin/sh\necho mine\n"));
 
   QString error;
-  QVERIFY2(DesktopIntegration::syncFileManagerScripts(true, &error, QStringLiteral(SEVENZIPLX_BINARY)),
-           qPrintable(error));
-  for (const DesktopIntegration::Script &script : DesktopIntegration::fileManagerScripts())
+  QVERIFY2(installForUser(Manager::Nautilus, &error, QStringLiteral(SEVENZIPLX_BINARY)), qPrintable(error));
+  QVERIFY(installedForUser(Manager::Nautilus));
+  const QMap<QString, QByteArray> files = menuFiles(Manager::Nautilus, QStringLiteral(SEVENZIPLX_BINARY));
+  QCOMPARE(files.size(), actions().size());
+  for (const QString &name : files.keys())
   {
-    const QFileInfo info(dir + QLatin1Char('/') + script.fileName);
-    QVERIFY2(info.isFile() && info.isExecutable(), qPrintable(script.fileName));
+    const QFileInfo info(dir + QLatin1Char('/') + name);
+    QVERIFY2(info.isFile() && info.isExecutable(), qPrintable(name));
   }
 
   // Run "Compress to zip" the way the desktop does: paths in the environment.
@@ -1412,11 +1433,445 @@ void MainWindowActionsTest::desktopScriptsInstallAndRun()
   QCOMPARE(readFile(work(QStringLiteral("Desk/Desk/one file.txt"))), QByteArray("1"));
 
   // Disabling removes only our scripts.
-  QVERIFY(DesktopIntegration::syncFileManagerScripts(false));
+  QVERIFY(removeForUser(Manager::Nautilus));
+  QVERIFY(!installedForUser(Manager::Nautilus));
   QVERIFY(!QFileInfo::exists(dir + QStringLiteral("/Extract Here")));
   QVERIFY(QFileInfo::exists(dir + QStringLiteral("/My own script")));
   QDir(dir).removeRecursively();
 }
 
-QTEST_MAIN(MainWindowActionsTest)
+void MainWindowActionsTest::cliSmartExtract()
+{
+  PromptDispatcher prompts;
+  m_window.reset();
+  QVERIFY(writeFile(work(QStringLiteral("in/one/a.txt")), "a"));
+  QVERIFY(writeFile(work(QStringLiteral("in/b.txt")), "b"));
+  const QString single = makeArchive(work(QStringLiteral("single.7z")), {work(QStringLiteral("in/one"))});
+  const QString loose = makeArchive(work(QStringLiteral("loose.7z")),
+                                    {work(QStringLiteral("in/one")), work(QStringLiteral("in/b.txt"))});
+  QVERIFY(!single.isEmpty() && !loose.isEmpty());
+  QCOMPARE(CommandLine::extract({single, loose}, CommandLine::ExtractMode::Smart, QString(), &prompts), 0);
+  QCOMPARE(readFile(work(QStringLiteral("one/a.txt"))), QByteArray("a")); // had one folder: no extra level
+  QCOMPARE(readFile(work(QStringLiteral("loose/b.txt"))), QByteArray("b"));
+  QCOMPARE(readFile(work(QStringLiteral("loose/one/a.txt"))), QByteArray("a"));
+  finishScript();
+}
+
+void MainWindowActionsTest::cliTarGzRoundTrip()
+{
+  PromptDispatcher prompts;
+  m_window.reset();
+  QVERIFY(writeFile(work(QStringLiteral("photos/a.txt")), "a"));
+  QVERIFY(writeFile(work(QStringLiteral("photos/sub/b.txt")), "b"));
+  QCOMPARE(CommandLine::compressQuick({work(QStringLiteral("photos"))}, QStringLiteral("tar.gz"), false, &prompts), 0);
+  QVERIFY(QFileInfo::exists(work(QStringLiteral("photos.tar.gz"))));
+  QCOMPARE(CommandLine::extract({work(QStringLiteral("photos.tar.gz"))}, CommandLine::ExtractMode::Directory,
+                                work(QStringLiteral("out")), &prompts), 0);
+  QCOMPARE(readFile(work(QStringLiteral("out/photos/sub/b.txt"))), QByteArray("b"));
+  QVERIFY(!QFileInfo::exists(work(QStringLiteral("out/photos.tar"))));
+  finishScript();
+}
+
+void MainWindowActionsTest::cliChecksumsAreVerified()
+{
+  PromptDispatcher prompts;
+  m_window.reset();
+  QVERIFY(writeFile(work(QStringLiteral("data/abc.txt")), "abc"));
+  QVERIFY(writeFile(work(QStringLiteral("data/def.txt")), "def"));
+  QCOMPARE(CommandLine::createChecksums({work(QStringLiteral("data/abc.txt")), work(QStringLiteral("data/def.txt"))},
+                                        QStringLiteral("SHA256"), &prompts), 0);
+  const QStringList lists = QDir(work(QStringLiteral("data"))).entryList({QStringLiteral("*.sha256"), QStringLiteral("SHA256SUMS")});
+  QCOMPARE(lists.size(), 1);
+  const QString list = work(QStringLiteral("data/")) + lists.first();
+  QVERIFY(readFile(list).contains("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc.txt"));
+
+  m_script->expect(QStringLiteral("all fine"), [](QWidget *d) { qobject_cast<QDialog *>(d)->accept(); });
+  QCOMPARE(CommandLine::verifyChecksums({list}, &prompts), 0);
+  QVERIFY(writeFile(work(QStringLiteral("data/def.txt")), "changed"));
+  m_script->expect(QStringLiteral("one is wrong"), [](QWidget *d) { qobject_cast<QDialog *>(d)->accept(); });
+  QVERIFY(CommandLine::verifyChecksums({list}, &prompts) != 0);
+  finishScript();
+  QVERIFY2(m_script->seen.last().contains(QStringLiteral("def.txt")), qPrintable(m_script->seen.last()));
+}
+
+void MainWindowActionsTest::packagedMenusAreUpToDate()
+{
+  m_window.reset();
+  // Regenerate with: 7ziplx --export-menus packaging
+  const QString packaging = QStringLiteral(SEVENZIPLX_SOURCE_DIR "/packaging");
+  const QString fresh = work(QStringLiteral("menus"));
+  QString error;
+  QVERIFY2(FileManagerMenus::exportPackageFiles(fresh, &error), qPrintable(error));
+  const QStringList groups = QDir(fresh).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+  QCOMPARE(groups.size(), 3);
+  for (const QString &group : groups)
+  {
+    const QStringList files = QDir(fresh + QLatin1Char('/') + group).entryList(QDir::Files);
+    QVERIFY(!files.isEmpty());
+    QCOMPARE(QDir(packaging + QLatin1Char('/') + group).entryList(QDir::Files), files);
+    for (const QString &file : files)
+      QVERIFY2(readFile(packaging + QLatin1Char('/') + group + QLatin1Char('/') + file) ==
+                   readFile(fresh + QLatin1Char('/') + group + QLatin1Char('/') + file),
+               qPrintable(group + QLatin1Char('/') + file));
+  }
+}
+
+void MainWindowActionsTest::thunarActionsKeepTheUsersOwn()
+{
+  using namespace FileManagerMenus;
+  const QString own = QStringLiteral(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<actions>\n<action>\n\t<icon>utilities-terminal</icon>\n"
+      "\t<name>Open Terminal &amp; more</name>\n\t<unique-id>1234-1</unique-id>\n"
+      "\t<command>exo-open --launch TerminalEmulator %f</command>\n\t<patterns>*</patterns>\n\t<directories/>\n"
+      "</action>\n</actions>\n");
+  const QString program = QStringLiteral("7ziplx");
+  const QString once = mergedThunarActions(own, true, program, true);
+  QVERIFY(once.contains(QStringLiteral("Open Terminal &amp; more")));
+  QCOMPARE(once.count(QStringLiteral("<unique-id>7ziplx-")), int(actions().size()));
+  QVERIFY(once.contains(QStringLiteral("<submenu>7-Zip</submenu>")));
+  // Repeating replaces, removing restores the file byte for byte.
+  QCOMPARE(mergedThunarActions(once, true, program, true), once);
+  QCOMPARE(mergedThunarActions(once, false, program, true), own);
+  // A commented-out copy of ours is text like any other.
+  const QString commented = QStringLiteral("<actions>\n<!-- <action><unique-id>7ziplx-x</unique-id></action> -->\n</actions>\n");
+  QCOMPARE(mergedThunarActions(mergedThunarActions(commented, true, program, true), false, program, true), commented);
+  // Before Thunar 4.18 there were no submenus: the names say what they are.
+  const QString flat = mergedThunarActions(QString(), true, program, false);
+  QVERIFY(!flat.contains(QStringLiteral("<submenu>")));
+  QVERIFY(flat.contains(QStringLiteral("<name>7-Zip: Extract Here</name>")));
+}
+
+void MainWindowActionsTest::nemoLayoutKeepsTheUsersOwn()
+{
+  using namespace FileManagerMenus;
+  const QByteArray own = R"({"toplevel":[{"uuid":"mine.nemo_action","type":"action","user-label":"Mine"}]})";
+  const auto top = [](const QByteArray &json) {
+    return QJsonDocument::fromJson(json).object().value(QStringLiteral("toplevel")).toArray();
+  };
+  const QByteArray once = mergedNemoLayout(own, true);
+  QCOMPARE(top(once).size(), 2);
+  QCOMPARE(top(once).at(0).toObject().value(QStringLiteral("user-label")).toString(), QStringLiteral("Mine"));
+  QCOMPARE(mergedNemoLayout(once, true), once);
+  QCOMPARE(top(mergedNemoLayout(once, false)), top(own));
+  // Every entry of the submenu points at an action file that exists.
+  const QStringList files = menuFiles(Manager::Nemo, QStringLiteral("7ziplx")).keys();
+  int entries = 0;
+  for (const QJsonValue &child : top(once).at(1).toObject().value(QStringLiteral("children")).toArray())
+    if (child.toObject().value(QStringLiteral("type")).toString() == QLatin1String("action"))
+    {
+      ++entries;
+      QVERIFY(files.contains(child.toObject().value(QStringLiteral("uuid")).toString()));
+    }
+  QCOMPARE(entries, int(files.size()));
+}
+
+void MainWindowActionsTest::userMenusForOtherFileManagers()
+{
+  m_window.reset();
+  using namespace FileManagerMenus;
+  const QString program = QStringLiteral("/opt/my apps/7ziplx");
+  for (Manager manager : {Manager::Dolphin, Manager::Nemo, Manager::PcmanFm, Manager::Caja, Manager::Thunar})
+  {
+    const QString dir = userDirectory(manager);
+    QVERIFY2(dir.contains(QStringLiteral(".qttest")), qPrintable(dir));
+    QString error;
+    QVERIFY2(installForUser(manager, &error, program), qPrintable(managerId(manager) + error));
+    QVERIFY2(installedForUser(manager), qPrintable(managerId(manager)));
+    const QStringList files = QDir(dir).entryList(QDir::Files);
+    QVERIFY(!files.isEmpty());
+    for (const QString &name : files)
+    {
+      const QFileInfo info(dir + QLatin1Char('/') + name);
+      const QByteArray content = readFile(info.filePath());
+      // Plasma refuses to run service menus in the home folder unless they
+      // are executable.
+      if (manager == Manager::Dolphin)
+        QVERIFY2(info.isExecutable(), qPrintable(name));
+      if (content.contains("Exec=") || content.contains("<command>"))
+        QVERIFY2(content.contains("/opt/my apps/7ziplx"), qPrintable(name));
+    }
+    QVERIFY2(removeForUser(manager, &error), qPrintable(error));
+    QVERIFY2(!installedForUser(manager), qPrintable(managerId(manager)));
+  }
+}
+
+void MainWindowActionsTest::scriptsMenuYieldsToTheExtension()
+{
+  m_window.reset();
+  using namespace FileManagerMenus;
+  const QByteArray path = qgetenv("PATH");
+  QVERIFY(writeFile(work(QStringLiteral("bin/nautilus")), "#!/bin/sh\n"));
+  QFile::setPermissions(work(QStringLiteral("bin/nautilus")), QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+  qputenv("PATH", QFile::encodeName(work(QStringLiteral("bin"))));
+  const QString lib = work(QStringLiteral("lib"));
+  const QString foreign = QFileInfo(userDirectory(Manager::Nautilus)).absolutePath() + QStringLiteral("/Not ours");
+  QVERIFY(writeFile(foreign, "#!/bin/sh\n"));
+  setLibraryRootsForTesting({lib});
+
+  // Without the extension, the Scripts menu is all there is.
+  QVERIFY(!filesExtensionInstalled());
+  QVERIFY(FileManagerMenus::sync());
+  QVERIFY(installedForUser(Manager::Nautilus));
+  // Once the extension is there, the copy goes, folder included.
+  QVERIFY(writeFile(lib + QStringLiteral("/x86_64-linux-gnu/nautilus/extensions-4/lib7ziplx-nautilus.so"), "x"));
+  QVERIFY(filesExtensionInstalled());
+  QVERIFY(FileManagerMenus::sync());
+  QVERIFY(!QFileInfo::exists(userDirectory(Manager::Nautilus)));
+  QVERIFY(QFileInfo::exists(foreign));
+  // Unless the user asks for it, for the icons on the desktop.
+  setChoice(Manager::Nautilus, Choice::On);
+  QVERIFY(FileManagerMenus::sync());
+  QVERIFY(installedForUser(Manager::Nautilus));
+
+  QVERIFY(removeForUser(Manager::Nautilus));
+  QFile::remove(foreign);
+  qputenv("PATH", path);
+}
+
+// --- opening and navigating ---------------------------------------------------
+
+void MainWindowActionsTest::tarballOpensDirectly()
+{
+  PromptDispatcher prompts;
+  QVERIFY(writeFile(work(QStringLiteral("photos/a.txt")), "a"));
+  QCOMPARE(CommandLine::compressQuick({work(QStringLiteral("photos"))}, QStringLiteral("tar.gz"), false, &prompts), 0);
+  QVERIFY(QDir(work(QStringLiteral("photos"))).removeRecursively());
+  window()->openPath(work(QStringLiteral("photos.tar.gz")));
+  QVERIFY(left()->isArchive());
+  QVERIFY(rowOf(left(), QStringLiteral("photos")) >= 0);        // the files, not photos.tar
+  QCOMPARE(left()->displayPath(), work(QStringLiteral("photos.tar.gz")));
+  // Extracting from here gives the files.
+  QCOMPARE(menu(left(), QStringLiteral("photos"), {QStringLiteral("Extract Here")}), QString());
+  QCOMPARE(readFile(work(QStringLiteral("photos/a.txt"))), QByteArray("a"));
+  // One step up leaves the archive, without a stop at photos.tar.
+  QVERIFY(left()->goUp());
+  QVERIFY(!left()->isArchive());
+  waitLocal(left());
+  QCOMPARE(left()->selectedLocalPaths(), QStringList{work(QStringLiteral("photos.tar.gz"))});
+  finishScript();
+}
+
+void MainWindowActionsTest::archiveInformation()
+{
+  const QString archive = demoArchive(work(), QStringLiteral("demo.7z"));
+  window()->openPath(archive);
+  m_script->expect(QStringLiteral("info"), [](QWidget *d) { clickAccept(d); });
+  QCOMPARE(menu(left(), QStringLiteral("top.txt"), {QStringLiteral("Archive Information")}), QString());
+  finishScript();
+  const QString text = m_script->seen.last();
+  QVERIFY2(text.contains(QStringLiteral("Format: 7z")), qPrintable(text));
+  QVERIFY2(text.contains(QStringLiteral("3 file")), qPrintable(text));
+  QVERIFY2(text.contains(QStringLiteral("LZMA")) || text.contains(QStringLiteral("Copy")), qPrintable(text));
+}
+
+void MainWindowActionsTest::archiveSortsByColumn_data()
+{
+  QTest::addColumn<QLocale>("locale");
+  QTest::newRow("english") << QLocale(QLocale::English, QLocale::UnitedStates);
+  QTest::newRow("C") << QLocale::c();
+}
+
+void MainWindowActionsTest::archiveSortsByColumn()
+{
+  QFETCH(QLocale, locale);
+  const QLocale before;
+  QLocale::setDefault(locale);
+  const auto restore = qScopeGuard([&before] { QLocale::setDefault(before); });
+  QVERIFY(writeFile(work(QStringLiteral("in/file10.txt")), "x"));
+  QVERIFY(writeFile(work(QStringLiteral("in/file2.txt")), "four"));
+  QVERIFY(writeFile(work(QStringLiteral("in/zdir/z")), "z"));
+  const QString archive = makeArchive(work(QStringLiteral("s.7z")),
+      {work(QStringLiteral("in/file10.txt")), work(QStringLiteral("in/file2.txt")), work(QStringLiteral("in/zdir"))});
+  window()->openPath(archive);
+  const auto names = [this] {
+    QStringList out;
+    QAbstractItemModel *model = left()->view()->model();
+    for (int row = 0; row < model->rowCount(); ++row)
+      out << model->data(model->index(row, 0)).toString().remove(QLatin1Char('/'));
+    out.removeAll(QStringLiteral(".."));
+    return out;
+  };
+  left()->view()->sortByColumn(ArchiveFolderModel::ColumnName, Qt::AscendingOrder);
+  QCOMPARE(names(), (QStringList{QStringLiteral("zdir"), QStringLiteral("file2.txt"), QStringLiteral("file10.txt")}));
+  left()->view()->sortByColumn(ArchiveFolderModel::ColumnSize, Qt::AscendingOrder);
+  QCOMPARE(names(), (QStringList{QStringLiteral("zdir"), QStringLiteral("file10.txt"), QStringLiteral("file2.txt")}));
+  // The actions still get the right entry.
+  select(left(), {QStringLiteral("file2.txt")});
+  QCOMPARE(menu(left(), QStringLiteral("file2.txt"), {QStringLiteral("Extract Here")}), QString());
+  QCOMPARE(readFile(work(QStringLiteral("file2.txt"))), QByteArray("four"));
+  QVERIFY(!QFileInfo::exists(work(QStringLiteral("file10.txt"))));
+  finishScript();
+}
+
+void MainWindowActionsTest::smartExtractFromMenu()
+{
+  QVERIFY(!demoArchive(work(), QStringLiteral("demo.7z")).isEmpty());
+  openFolder(left(), work());
+  QCOMPARE(menu(left(), QStringLiteral("demo.7z"),
+                {QStringLiteral("7-Zip"), QStringLiteral("Extract Here (smart folder)")}), QString());
+  finishScript();
+  QCOMPARE(readFile(work(QStringLiteral("demo/top.txt"))), QByteArray("top"));
+  waitLocal(left());
+  QTRY_COMPARE(left()->selectedLocalPaths(), QStringList{work(QStringLiteral("demo"))});
+}
+
+void MainWindowActionsTest::compressTarGzFromMenu()
+{
+  QVERIFY(writeFile(work(QStringLiteral("docs/a.txt")), "a"));
+  openFolder(left(), work());
+  QCOMPARE(menu(left(), QStringLiteral("docs"),
+                {QStringLiteral("7-Zip"), QStringLiteral("Add to \"docs.tar.gz\"")}), QString());
+  finishScript();
+  QVERIFY(QFileInfo::exists(work(QStringLiteral("docs.tar.gz"))));
+}
+
+void MainWindowActionsTest::checksumFileFromMenu()
+{
+  QVERIFY(writeFile(work(QStringLiteral("abc.txt")), "abc"));
+  openFolder(left(), work());
+  m_script->expect(QStringLiteral("method"), [](QWidget *d) { clickAccept(d); });
+  QCOMPARE(menu(left(), QStringLiteral("abc.txt"),
+                {QStringLiteral("7-Zip"), QStringLiteral("Create checksum file")}), QString());
+  finishScript();
+  const QString list = QStringLiteral("abc.txt.sha256");
+  QVERIFY(QFileInfo::exists(work(list)));
+  waitLocal(left());
+  QTRY_VERIFY(rowOf(left(), list) >= 0);
+  m_script->expect(QStringLiteral("verified"), [](QWidget *d) { qobject_cast<QDialog *>(d)->accept(); });
+  QCOMPARE(menu(left(), list, {QStringLiteral("7-Zip"), QStringLiteral("Verify checksums")}), QString());
+  finishScript();
+}
+
+void MainWindowActionsTest::corruptArchiveIsReported()
+{
+  QByteArray noise(60000, '\0');
+  for (int i = 0; i < noise.size(); ++i)
+    noise[i] = char((i * 7919) >> 3);
+  QVERIFY(writeFile(work(QStringLiteral("data.bin")), noise));
+  const QString archive = makeArchive(work(QStringLiteral("data.7z")), {work(QStringLiteral("data.bin"))});
+  QByteArray bytes = readFile(archive);
+  QVERIFY(bytes.size() > 200);
+  bytes[100] = char(bytes.at(100) ^ 0x55);
+  QVERIFY(writeFile(archive, bytes));
+  openFolder(left(), work());
+  m_script->expect(QStringLiteral("failure"), [](QWidget *d) { qobject_cast<QDialog *>(d)->reject(); });
+  QCOMPARE(menu(left(), QStringLiteral("data.7z"), {QStringLiteral("7-Zip"), QStringLiteral("Test archive")}), QString());
+  finishScript();
+  QVERIFY2(m_script->seen.last().contains(QStringLiteral("Test failed")), qPrintable(m_script->seen.last()));
+}
+
+void MainWindowActionsTest::pathBarOpensFoldersAndArchives()
+{
+  QVERIFY(writeFile(work(QStringLiteral("sub dir/x.txt")), "x"));
+  QVERIFY(!demoArchive(work(), QStringLiteral("demo.7z")).isEmpty());
+  openFolder(left(), work());
+  const auto type = [this](const QString &text) {
+    left()->focusPathBar();
+    auto *edit = left()->findChild<QComboBox *>()->lineEdit();
+    edit->setText(text);
+    QTest::keyClick(edit, Qt::Key_Return);
+  };
+  type(QStringLiteral("sub dir")); // relative to the current folder
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work(QStringLiteral("sub dir")));
+  type(work(QStringLiteral("demo.7z")));
+  QVERIFY(left()->isArchive());
+  type(work());
+  QVERIFY(!left()->isArchive());
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work());
+  type(QStringLiteral("does not exist"));
+  QCOMPARE(left()->localPath(), work()); // stays, and the bar shows the real place
+  QCOMPARE(left()->findChild<QComboBox *>()->currentText(), work());
+  finishScript();
+}
+
+void MainWindowActionsTest::pathBarWorksAfterClosingArchive()
+{
+  QVERIFY(QDir().mkpath(work(QStringLiteral("target"))));
+  window()->openPath(demoArchive(work(), QStringLiteral("demo.7z")));
+  QVERIFY(left()->isArchive());
+  QVERIFY(left()->goUp());
+  waitLocal(left());
+  left()->focusPathBar();
+  auto *edit = left()->findChild<QComboBox *>()->lineEdit();
+  QVERIFY(edit);
+  edit->setText(work(QStringLiteral("target")));
+  QTest::keyClick(edit, Qt::Key_Return);
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work(QStringLiteral("target")));
+}
+
+void MainWindowActionsTest::backAndForward()
+{
+  QVERIFY(QDir().mkpath(work(QStringLiteral("a/b"))));
+  openFolder(left(), work());
+  openFolder(left(), work(QStringLiteral("a")));
+  openFolder(left(), work(QStringLiteral("a/b")));
+  left()->goBack();
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work(QStringLiteral("a")));
+  QCOMPARE(left()->selectedLocalPaths(), QStringList{work(QStringLiteral("a/b"))});
+  left()->goBack();
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work());
+  QVERIFY(left()->canGoForward());
+  left()->goForward();
+  waitLocal(left());
+  QCOMPARE(left()->localPath(), work(QStringLiteral("a")));
+  openFolder(left(), work()); // going somewhere else forgets the way forward
+  QVERIFY(!left()->canGoForward());
+}
+
+void MainWindowActionsTest::recentArchivesAreRemembered()
+{
+  const QString archive = demoArchive(work(), QStringLiteral("demo.7z"));
+  window()->openPath(archive);
+  QCOMPARE(QSettings().value(QStringLiteral("recent/archives")).toStringList(), QStringList{archive});
+  window()->openPath(archive);
+  QCOMPARE(QSettings().value(QStringLiteral("recent/archives")).toStringList().size(), 1);
+}
+
+void MainWindowActionsTest::twoPathsOpenInTwoPanels()
+{
+  QVERIFY(QDir().mkpath(work(QStringLiteral("other"))));
+  const QString archive = demoArchive(work(), QStringLiteral("demo.7z"));
+  window()->openPaths({archive, work(QStringLiteral("other"))});
+  QVERIFY(left()->isArchive());
+  waitLocal(right());
+  QCOMPARE(right()->localPath(), work(QStringLiteral("other")));
+}
+
+// The suite runs in a home folder of its own, so that it cannot touch the
+// user's menus, and several parts of it can run at the same time:
+// SEVENZIPLX_TEST_SHARD=2/4 runs every fourth test, starting with the second.
+int main(int argc, char *argv[])
+{
+  QTemporaryDir home;
+  if (!home.isValid())
+    return 1;
+  qputenv("HOME", QFile::encodeName(home.path()));
+  for (const char *name : {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"})
+    qunsetenv(name);
+
+  QApplication app(argc, argv);
+  QStringList arguments = app.arguments();
+  const QList<QByteArray> shard = qgetenv("SEVENZIPLX_TEST_SHARD").split('/');
+  if (shard.size() == 2 && shard.at(1).toInt() > 0)
+  {
+    const QMetaObject &meta = MainWindowActionsTest::staticMetaObject;
+    const QList<QByteArray> helpers = {"initTestCase", "cleanupTestCase", "init", "cleanup"};
+    int index = 0;
+    for (int i = meta.methodOffset(); i < meta.methodCount(); ++i)
+    {
+      const QMetaMethod method = meta.method(i);
+      if (method.methodType() == QMetaMethod::Slot && !helpers.contains(method.name()) &&
+          !method.name().endsWith("_data") &&
+          index++ % shard.at(1).toInt() == shard.at(0).toInt() - 1)
+        arguments << QString::fromLatin1(method.name());
+    }
+  }
+  MainWindowActionsTest test;
+  return QTest::qExec(&test, arguments);
+}
 #include "test_mainwindow_actions.moc"

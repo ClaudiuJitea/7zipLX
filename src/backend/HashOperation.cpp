@@ -63,7 +63,8 @@ public:
   }
   HRESULT GetStream(const wchar_t *name, bool /*isFolder*/) override
   {
-    if (m_progress) m_progress->setCurrentFile(u2q(name));
+    m_name = u2q(name);
+    if (m_progress) m_progress->setCurrentFile(m_name);
     return check();
   }
   HRESULT OpenFileError(const FString &path, DWORD systemError) override
@@ -71,16 +72,34 @@ public:
     add(QStringLiteral("Cannot read %1 (%2)").arg(fs2q(path), hrText(HRESULT_FROM_WIN32(systemError))));
     return S_OK;
   }
-  HRESULT SetOperationResult(UInt64 fileSize, const CHashBundle &hb, bool /*showHash*/) override
+  HRESULT SetOperationResult(UInt64 fileSize, const CHashBundle &hb, bool showHash) override
   {
     ++m_files;
-    if (m_progress) m_progress->setCompleted(0, m_files);
-    if (fileSize == 0 && hb.NumErrors != 0)
-      return check();
+    m_bytes += fileSize;
+    if (m_progress) m_progress->setCompleted(m_bytes, m_files);
+    if (showHash && m_fileLines.size() < kMaxFileLines)
+    {
+      for (unsigned i = 0; i < hb.Hashers.Size(); ++i)
+      {
+        const CHasherState &h = hb.Hashers[i];
+        char buf[k_HashCalc_DigestSize_Max * 2 + 1];
+        h.WriteToString(k_HashCalc_Index_Current, buf);
+        m_fileLines << QStringLiteral("%1  %2  %3").arg(QString::fromUtf8(h.Name.Ptr()),
+                                                       QString::fromLatin1(buf), m_name);
+      }
+    }
     return check();
   }
   HRESULT AfterLastFile(CHashBundle &hb) override
   {
+    // Several files: the hash of every file, then the sum over all of them.
+    if (hb.NumFiles > 1)
+    {
+      m_lines << m_fileLines;
+      if (hb.NumFiles * hb.Hashers.Size() > UInt64(m_fileLines.size()))
+        m_lines << QStringLiteral("…");
+      m_lines << QString();
+    }
     for (unsigned i = 0; i < hb.Hashers.Size(); ++i)
     {
       const CHasherState &h = hb.Hashers[i];
@@ -124,7 +143,11 @@ private:
   PromptDispatcher *m_prompts = nullptr;
   QStringList m_lines;
   QStringList m_messages;
+  static constexpr int kMaxFileLines = 5000;
+  QStringList m_fileLines;
+  QString m_name;
   quint64 m_files = 0;
+  quint64 m_bytes = 0;
 };
 
 } // namespace

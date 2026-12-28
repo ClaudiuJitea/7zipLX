@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Action
+Name=Extract Files…
+Tooltip=Choose where and how to extract
+Icon=archive-extract
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --extract %F
+Schemes=file;
+Basenames=*.7z;*.zip;*.zipx;*.rar;*.r00;*.tar;*.gz;*.gzip;*.tgz;*.tpz;*.bz2;*.bzip2;*.tbz;*.tbz2;*.xz;*.txz;*.zst;*.tzst;*.lzma;*.lzma86;*.z;*.taz;*.cab;*.iso;*.udf;*.wim;*.swm;*.esd;*.arj;*.lzh;*.lha;*.cpio;*.rpm;*.deb;*.udeb;*.ar;*.jar;*.xpi;*.apk;*.xar;*.pkg;*.dmg;*.squashfs;*.cramfs;*.ova;*.001;*.z01;
+Matchcase=false

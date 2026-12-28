@@ -3,8 +3,13 @@
 - `app/` — main window/menu wiring plus the action layer:
   `OperationRunner` (worker thread + progress dialog),
   `ExternalToolController` (view/edit/diff/drag materialization and write-back),
-  `HashController` (local and streamed archive hashing) and `TransferController`
-  (local/archive/archive-to-archive copy and move).
+  `HashController` (local and streamed archive hashing, checksum files) and
+  `TransferController` (local/archive/archive-to-archive copy and move).
+  `FileManagerMenus` holds the one table of right-click actions and writes it in
+  every file manager's format, `CommandLine` runs those actions, and
+  `DesktopServices` talks to the desktop over D-Bus.
+- `integration/` — the GNOME Files extension: plain C, no Qt, as it runs inside
+  the file manager.
 - `backend/` — 7-Zip adapter and callback bridge. No 7-Zip headers in public Qt
   headers; implementation details stay behind pimpl.
 - `models/` — `LocalFsModel`, `RootModel`, archive-folder model.

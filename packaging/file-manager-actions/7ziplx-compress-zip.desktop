@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Compress to zip
+Tooltip=Create a zip archive
+Icon=archive-insert
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --compress --format zip %F
+Schemes=file;

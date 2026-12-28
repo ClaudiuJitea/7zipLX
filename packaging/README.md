@@ -7,15 +7,23 @@ Implemented in the current MVP:
 - hicolor icons at 16, 24, 32, 48, 64, 128 and 256 px, generated from `icon/7ziplx-icon.png`.
 - CMake install rules for the binary, `lib7zcore.so`, man page, desktop entry, desktop actions, AppStream metadata, icons, `NOTICE.md` and 7-Zip/unRAR licenses.
 - File manager context menus (a "7-Zip" submenu whose entries depend on the
-  selection: extract/test/open for archives, compress for anything):
-  - GNOME Files: `nautilus/7ziplx.py`, a nautilus-python extension (needs
-    `python3-nautilus`; restart Files with `nautilus -q` after installing).
+  selection: extract/test/open for archives, verify for checksum lists,
+  compress and hash for anything). `servicemenus/`, `nemo-actions/` and
+  `file-manager-actions/` are generated from one table in
+  `src/app/FileManagerMenus.cpp`; after changing it run
+  `7ziplx --export-menus packaging` (a test compares them):
+  - GNOME Files: `src/integration/nautilus-extension.c`, built when
+    `libnautilus-extension-dev` is installed. `nautilus/7ziplx.py` is the same
+    menu for nautilus-python (needs `python3-nautilus`) and stays silent when
+    the native one is installed. Restart Files with `nautilus -q`.
   - GNOME desktop (Desktop Icons NG) and Files: a per-user **Scripts → 7zipLX**
     menu in `~/.local/share/nautilus/scripts/7zipLX`, written by 7zipLX on
     start (Options → Integration, or `7ziplx --install-menus` / `--remove-menus`).
   - KDE/Dolphin: `servicemenus/7ziplx-archive.desktop` and `7ziplx-compress.desktop`.
   - Nemo: `nemo-actions/*.nemo_action`.
-  - Thunar: `scripts/install-file-manager-actions.sh` (per user, see `thunar/`).
+  - PCManFM and PCManFM-Qt: `file-manager-actions/*.desktop`.
+  - Caja: per-user scripts, like the GNOME desktop.
+  - Thunar: per user, see `thunar/`.
 - Flatpak manifest in `flatpak/`.
 
 Install staging:
@@ -31,9 +39,9 @@ desktop-file-validate packaging/7ziplx.desktop
 appstreamcli validate packaging/io.github.claudiujitea.7zipLX.appdata.xml
 ```
 
-The KDE service menus use KDE-specific `ServiceTypes`, `X-KDE-*` and
-`all/allfiles` keys, so `desktop-file-validate` is not the right validator for
-those files; install it through the packaging rules or the per-user script.
+The KDE service menus use KDE-specific `X-KDE-*` and `all/allfiles` keys, and
+`file-manager-actions/` follows the DES-EMA format, so `desktop-file-validate` is not the right validator for
+those files.
 
 AppStream reports only informational notices for the number-prefixed component name; the homepage is the live GitHub repository.
 
@@ -43,7 +51,7 @@ AppStream reports only informational notices for the number-prefixed component n
 ./scripts/build-deb.sh
 ```
 
-The package is written to `dist/7ziplx_0.5.3-1_amd64.deb` by default. It
+The package is written to `dist/7ziplx_0.6.0-1_amd64.deb` by default. It
 contains the executable, `lib7zcore.so`, the optional `7z.so` engine module,
 desktop entry, AppStream metadata, hicolor icons, man page, documentation and
 7-Zip/unRAR notices. The script generates `Depends` with `dpkg-shlibdeps`,
@@ -59,7 +67,7 @@ needed.
 ./scripts/build-appimage.sh
 ```
 
-The AppImage is written to `dist/7zipLX-0.5.3-x86_64.AppImage` by default. It
+The AppImage is written to `dist/7zipLX-0.6.0-x86_64.AppImage` by default. It
 bundles the release binary, `lib7zcore.so`, `7z.so` and the required Qt 6
 libraries/plugins. Build tools are downloaded into `build-appimage/tools/` on
 first use.
@@ -84,11 +92,12 @@ packaging even when the AppStream validator is unavailable.
 ## File-manager actions
 
 The install rules place shared actions under `/usr/share/kio/servicemenus`,
-`/usr/share/nemo/actions` and `/usr/share/nautilus/scripts`. For per-user
-installation (including Thunar's `uca.xml`):
+`/usr/share/nemo/actions`, `/usr/share/file-manager/actions` and
+`/usr/lib/<multiarch>/nautilus/extensions-4`. For per-user installation
+(including Thunar's `uca.xml`), use *Tools → Options → Integration* or:
 
 ```bash
-./scripts/install-file-manager-actions.sh
+7ziplx --install-menus      # and --remove-menus
 ```
 
 ## Flatpak

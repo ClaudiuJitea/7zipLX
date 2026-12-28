@@ -64,6 +64,10 @@ def caption(draw: ImageDraw.ImageDraw, position: tuple[int, int], title: str, su
     draw.text((x, y + 32), subtitle, font=font(FONT, 15), fill="#9aa6b5")
 
 
+def scaled(shot: Image.Image, width: int) -> Image.Image:
+    return shot.resize((width, round(shot.height * width / shot.width)), Image.LANCZOS)
+
+
 def compose_hero(raw: Path, out: Path) -> None:
     shot = Image.open(raw / "hero.png")
     canvas = vertical_gradient((1240, 836), "#0b0d11", "#1b2230").convert("RGBA")
@@ -79,18 +83,18 @@ def compose_two_panes(raw: Path, out: Path) -> None:
 
 
 def compose_workflows(raw: Path, out: Path) -> None:
-    compress = Image.open(raw / "compress-dialog.png")
-    extract = Image.open(raw / "extract-dialog.png")
-    hashes = Image.open(raw / "hash-result.png")
-    hashes = hashes.resize((560, round(hashes.height * 560 / hashes.width)), Image.LANCZOS)
-    canvas = vertical_gradient((1240, 900), "#0d1015", "#202837").convert("RGBA")
+    compress = scaled(Image.open(raw / "compress-dialog.png"), 540)
+    extract = scaled(Image.open(raw / "extract-dialog.png"), 540)
+    hashes = scaled(Image.open(raw / "hash-result.png"), 540)
+    below = 100 + extract.height + 36
+    canvas = vertical_gradient((1240, below + 70 + hashes.height + 50), "#0d1015", "#202837").convert("RGBA")
     draw = ImageDraw.Draw(canvas)
-    caption(draw, (64, 30), "Create archives", "format, level, method, volumes and passwords")
-    caption(draw, (664, 30), "Extract with options", "paths, overwrite policy and passwords")
-    paste_window(canvas, compress, (64, 100), radius=12, shadow=24)
-    paste_window(canvas, extract, (664, 100), radius=12, shadow=24)
-    caption(draw, (664, 566), "Verify with streamed hashes", "no temporary extraction step")
-    paste_window(canvas, hashes, (664, 596), radius=12, shadow=24)
+    caption(draw, (56, 30), "Create archives", "7z, zip, tar.gz and more, with passwords and volumes")
+    caption(draw, (644, 30), "Extract with options", "paths, overwrite policy and passwords")
+    paste_window(canvas, compress, (56, 100), radius=12, shadow=24)
+    paste_window(canvas, extract, (644, 100), radius=12, shadow=24)
+    caption(draw, (644, below), "Compare hashes", "also for files inside an archive, without extracting them")
+    paste_window(canvas, hashes, (644, below + 70), radius=12, shadow=24)
     canvas.convert("RGB").save(out / "workflows.png", optimize=True)
 
 

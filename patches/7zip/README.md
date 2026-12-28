@@ -18,3 +18,5 @@ Current patches:
 - `0002-update-path-prefix.patch` — exposes the existing `EnumerateItems()`
   path prefix through `CUpdateOptions::AddPathPrefix`, so files dropped onto an
   archive folder row are added inside that folder.
+- `0003-agent-relative-links.patch` — restores relative links that start with
+  `..` when their target stays inside the output folder.

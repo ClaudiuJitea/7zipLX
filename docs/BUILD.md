@@ -10,6 +10,9 @@
 - `asmc`, `jwasm` or `uasm` for `SEVENZIP_BUILD_ASM=ON` (Debian/Ubuntu: `asmc-linux`
   where available; otherwise build https://github.com/nidud/asmc_linux)
 - `curl` or `wget`, and `tar`, to download the 7-Zip engine source
+- Optional: Qt 6 DBus (part of `qt6-base-dev`) for notifications and *Show in
+  File Manager*, and `libnautilus-extension-dev` for the GNOME Files menu
+  (`-DNAUTILUS_EXTENSION=OFF` skips it)
 
 The build is validated locally on Ubuntu 26.04 x86_64 with Qt 6.10.2, GCC
 15.2 and CMake 4.4.2. CI uses Ubuntu 24.04 with its Qt 6.4 packages, which is
@@ -99,8 +102,11 @@ paths with a fake `PromptDispatcher`, verifies streaming hashes and checks that
 
 ```bash
 cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -j"$(nproc)" --output-on-failure
 ```
+
+The window tests are registered as `mainwindow_actions_1` to `_4`: parts of one
+program that run at the same time, each in a temporary home folder.
 
 The `debug-asan` preset builds with AddressSanitizer and UndefinedBehaviorSanitizer
 (alignment checks are disabled because upstream 7-Zip intentionally performs
@@ -128,8 +134,8 @@ Installs:
 - `lib/<multiarch>/lib7zcore.so`
 - desktop entry, AppStream metadata and desktop actions
 - hicolor icons at 16–256 px
-- Nemo actions, KDE/Dolphin service menu, Nautilus scripts, the
-  file-manager action installer and the translation updater
+- the GNOME Files extension, KDE/Dolphin service menus, Nemo and PCManFM
+  actions, the per-user menu installer and the translation updater
 - man page, README, user guide and license notices
 
 The executable uses an install RPATH relative to its library directory.
@@ -142,14 +148,14 @@ Debian package:
 
 ```bash
 ./scripts/build-deb.sh
-# dist/7ziplx_0.5.3-1_amd64.deb
+# dist/7ziplx_0.6.0-1_amd64.deb
 ```
 
 AppImage:
 
 ```bash
 ./scripts/build-appimage.sh
-# dist/7zipLX-0.5.3-x86_64.AppImage
+# dist/7zipLX-0.6.0-x86_64.AppImage
 ```
 
 Both scripts fetch the 7-Zip source if needed and reuse `build-release`. Set
@@ -182,7 +188,8 @@ appimagetool with AppStream validation disabled until the project homepage exist
 - `7ziplx_backend` — static adapter/callback library
 - `7ziplx_ui` — static Qt Widgets library
 - `7ziplx` — application
-- `7ziplx_tests` — QtTest suite (when `BUILD_TESTING` and Qt6 Test are present)
+- `7ziplx-nautilus` — GNOME Files extension (with `libnautilus-extension-dev`)
+- `7ziplx_tests`, `7ziplx_ui_tests`, `7ziplx_mainwindow_tests` — QtTest suites (when `BUILD_TESTING` and Qt6 Test are present)
 - `7z.so` — optional external codec/format module (built by the `7zplugin` target)
 - `7zasm` — custom target that assembles the optimized routines
 

@@ -18,6 +18,8 @@
     <file alias="toolbar-light/extract.svg">icons/toolbar-light/extract.svg</file>
     <file alias="toolbar/test.svg">icons/toolbar/test.svg</file>
     <file alias="toolbar-light/test.svg">icons/toolbar-light/test.svg</file>
+    <file alias="toolbar/back.svg">icons/toolbar/back.svg</file>
+    <file alias="toolbar-light/back.svg">icons/toolbar-light/back.svg</file>
     <file alias="toolbar/up.svg">icons/toolbar/up.svg</file>
     <file alias="toolbar-light/up.svg">icons/toolbar-light/up.svg</file>
     <file alias="toolbar/refresh.svg">icons/toolbar/refresh.svg</file>

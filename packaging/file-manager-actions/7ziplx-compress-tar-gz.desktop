@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Action
+Name=Compress to tar.gz
+Tooltip=Create a compressed tar archive, which keeps Linux permissions
+Icon=archive-insert
+Profiles=main;
+
+[X-Action-Profile main]
+Exec=7ziplx --compress --format tar.gz %F
+Schemes=file;

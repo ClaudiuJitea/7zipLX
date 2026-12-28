@@ -1,9 +1,11 @@
 #include "ArchiveSession.h"
+#include <QSet>
 #include "ProgressState.h"
 #include "PromptDispatcher.h"
 #include "Unicode.h"
 #include "PropVariantQt.h"
 #include "SevenZipEngine.h"
+#include "SystemError.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -34,6 +36,24 @@ namespace {
 QString hrText(HRESULT hr)
 {
   return QStringLiteral("0x%1").arg(quint32(hr), 8, 16, QLatin1Char('0'));
+}
+
+QString extractErrorText(Int32 opRes, bool encrypted)
+{
+  using namespace NArchive::NExtract::NOperationResult;
+  switch (opRes)
+  {
+    case kUnsupportedMethod: return QObject::tr("unsupported compression method");
+    case kDataError: return encrypted ? QObject::tr("data error, the password may be wrong") : QObject::tr("data error");
+    case kCRCError: return encrypted ? QObject::tr("checksum error, the password may be wrong") : QObject::tr("checksum error");
+    case kUnavailable: return QObject::tr("the data is not available (missing volume?)");
+    case kUnexpectedEnd: return QObject::tr("unexpected end of data");
+    case kDataAfterEnd: return QObject::tr("there is extra data after the end of the item");
+    case kIsNotArc: return QObject::tr("this is not an archive");
+    case kHeadersError: return QObject::tr("damaged headers");
+    case kWrongPassword: return QObject::tr("wrong password");
+    default: return QObject::tr("error %1").arg(opRes);
+  }
 }
 
 QDateTime ftToQ(const FILETIME *ft)
@@ -141,6 +161,9 @@ public:
 
   QStringList messages() const { return m_messages; }
   quint64 files() const { return m_files; }
+  quint64 folders() const { return m_folders; }
+  quint64 errors() const { return m_errors; }
+  bool wrongPassword() const { return m_wrongPassword; }
 
 private:
   ProgressState *m_progress = nullptr;
@@ -149,7 +172,29 @@ private:
   bool m_passwordDefined = false;
   OverwriteAnswer m_overwriteAll = OverwriteAnswer::Cancel;
   QStringList m_messages;
+  QString m_currentName;
+  bool m_currentIsFolder = false;
   quint64 m_files = 0;
+  quint64 m_folders = 0;
+  quint64 m_errors = 0;
+  bool m_wrongPassword = false;
+
+  void addError(const QString &message)
+  {
+    ++m_errors;
+    m_messages.append(message);
+    if (m_progress)
+      m_progress->addMessage(message);
+  }
+
+  void addItemError(const QString &name, Int32 opRes, bool encrypted)
+  {
+    using namespace NArchive::NExtract::NOperationResult;
+    if (opRes == kWrongPassword || (encrypted && (opRes == kDataError || opRes == kCRCError)))
+      m_wrongPassword = true;
+    const QString reason = extractErrorText(opRes, encrypted);
+    addError(name.isEmpty() ? reason : QStringLiteral("%1: %2").arg(name, reason));
+  }
 
   HRESULT checkBreak() const
   {
@@ -228,8 +273,10 @@ Z7_COM7F_IMF(ExtractBridge::AskOverwrite(
 }
 
 Z7_COM7F_IMF(ExtractBridge::PrepareOperation(
-    const wchar_t *name, Int32 /*isFolder*/, Int32 /*askExtractMode*/, const UInt64 *position))
+    const wchar_t *name, Int32 isFolder, Int32 /*askExtractMode*/, const UInt64 *position))
 {
+  m_currentName = u2q(name);
+  m_currentIsFolder = isFolder != 0;
   if (m_progress)
   {
     m_progress->setCurrentFile(u2q(name));
@@ -241,29 +288,28 @@ Z7_COM7F_IMF(ExtractBridge::PrepareOperation(
 
 Z7_COM7F_IMF(ExtractBridge::MessageError(const wchar_t *message))
 {
-  if (m_progress)
-    m_progress->addMessage(u2q(message));
+  addError(u2q(message));
   return S_OK;
 }
 
-Z7_COM7F_IMF(ExtractBridge::SetOperationResult(Int32 /*opRes*/, Int32 /*encrypted*/))
+Z7_COM7F_IMF(ExtractBridge::SetOperationResult(Int32 opRes, Int32 encrypted))
 {
-  ++m_files;
+  if (opRes != NArchive::NExtract::NOperationResult::kOK)
+    addItemError(m_currentName, opRes, encrypted != 0);
+  else if (m_currentIsFolder)
+    ++m_folders;
+  else
+    ++m_files;
   if (m_progress)
     m_progress->setCompleted(0, m_files);
   return checkBreak();
 }
 
 Z7_COM7F_IMF(ExtractBridge::ReportExtractResult(
-    Int32 opRes, Int32 /*encrypted*/, const wchar_t *name))
+    Int32 opRes, Int32 encrypted, const wchar_t *name))
 {
   if (opRes != NArchive::NExtract::NOperationResult::kOK)
-  {
-    const QString s = QStringLiteral("Error extracting: %1").arg(u2q(name));
-    m_messages.append(s);
-    if (m_progress)
-      m_progress->addMessage(s);
-  }
+    addItemError(u2q(name), opRes, encrypted != 0);
   return S_OK;
 }
 
@@ -583,6 +629,14 @@ Z7_COM7F_IMF(SimpleProgress::CryptoGetTextPassword(BSTR *password))
 
 } // namespace
 
+QString summarizeMessages(const QStringList &messages, int limit)
+{
+  QStringList lines = messages.mid(0, limit);
+  if (messages.size() > limit)
+    lines << QObject::tr("… and %1 more").arg(messages.size() - limit);
+  return lines.join(QLatin1Char('\n'));
+}
+
 struct ArchiveSession::Impl
 {
   CMyComPtr<IInFolderArchive> agent;
@@ -609,6 +663,85 @@ bool ArchiveSession::isOpen() const { return d->open; }
 QString ArchiveSession::archivePath() const { return d->path; }
 QString ArchiveSession::formatName() const { return d->format; }
 QString ArchiveSession::password() const { return u2q(d->password); }
+
+QStringList ArchiveSession::openWarnings() const
+{
+  QStringList out;
+  if (!d->open || !d->agentSpec)
+    return out;
+  const CArchiveLink &link = d->agentSpec->_archiveLink;
+  for (unsigned i = 0; i < link.Arcs.Size(); ++i)
+  {
+    const CArcErrorInfo &info = link.Arcs[i].ErrorInfo;
+    const UInt32 flags = info.GetErrorFlags();
+    if (flags & kpv_ErrorFlags_UnexpectedEnd)
+      out << QObject::tr("The archive is truncated (unexpected end of file)");
+    if (flags & (kpv_ErrorFlags_HeadersError | kpv_ErrorFlags_UnconfirmedStart))
+      out << QObject::tr("The archive headers are damaged");
+    if (flags & (kpv_ErrorFlags_DataError | kpv_ErrorFlags_CrcError))
+      out << QObject::tr("The archive contains damaged data");
+    if (!info.ErrorMessage.IsEmpty())
+      out << u2q(info.ErrorMessage);
+  }
+  return out;
+}
+
+ArchiveSummary ArchiveSession::summary() const
+{
+  ArchiveSummary out;
+  IInArchive *archive = d->open && d->agentSpec ? d->agentSpec->GetArchive() : nullptr;
+  if (!archive)
+    return out;
+  const CArchiveLink &link = d->agentSpec->_archiveLink;
+  out.volumes = 1 + int(link.VolumePaths.Size());
+  out.archiveSize = quint64(QFileInfo(d->path).size()) + link.VolumesSize;
+
+  const auto archiveProperty = [archive](PROPID id) {
+    NCOM::CPropVariant prop;
+    archive->GetArchiveProperty(id, &prop);
+    return prop.vt == VT_EMPTY ? QString() : propToString(prop);
+  };
+  {
+    NCOM::CPropVariant prop;
+    if (archive->GetArchiveProperty(kpidSolid, &prop) == S_OK)
+      out.solid = prop.vt == VT_BOOL && prop.boolVal != VARIANT_FALSE;
+  }
+  out.comment = archiveProperty(kpidComment);
+
+  QSet<QString> methods;
+  UInt32 count = 0;
+  archive->GetNumberOfItems(&count);
+  for (UInt32 i = 0; i < count; ++i)
+  {
+    NCOM::CPropVariant prop;
+    if (archive->GetProperty(i, kpidIsDir, &prop) == S_OK && prop.vt == VT_BOOL && prop.boolVal != VARIANT_FALSE)
+    {
+      ++out.folders;
+      continue;
+    }
+    ++out.files;
+    prop.Clear();
+    if (archive->GetProperty(i, kpidSize, &prop) == S_OK)
+      out.unpackedSize += propToUInt64(prop);
+    prop.Clear();
+    if (archive->GetProperty(i, kpidEncrypted, &prop) == S_OK && prop.vt == VT_BOOL && prop.boolVal != VARIANT_FALSE)
+      ++out.encryptedFiles;
+    prop.Clear();
+    if (methods.size() < 6 && archive->GetProperty(i, kpidMethod, &prop) == S_OK && prop.vt == VT_BSTR)
+      methods.insert(u2q(prop.bstrVal));
+    prop.Clear();
+    if (archive->GetProperty(i, kpidMTime, &prop) == S_OK && prop.vt == VT_FILETIME)
+    {
+      const QDateTime time = fileTimeToDateTime(prop.filetime);
+      if (time.isValid() && (!out.newest.isValid() || time > out.newest))
+        out.newest = time;
+    }
+  }
+  methods.remove(QString());
+  out.methods = methods.values();
+  out.methods.sort();
+  return out;
+}
 
 QString ArchiveSession::relativePath() const
 {
@@ -754,6 +887,24 @@ bool ArchiveSession::open(const QString &path, const QString &formatHint,
     progress->setStatus(QStringLiteral("Archive opened"));
   }
   return true;
+}
+
+bool ArchiveSession::isCompressedTar() const
+{
+  static const QStringList compressors = {
+      QStringLiteral("gzip"), QStringLiteral("bzip2"), QStringLiteral("xz"),
+      QStringLiteral("zstd"), QStringLiteral("lzma"), QStringLiteral("lzma86"), QStringLiteral("Z")};
+  if (!d->open || !d->stack.isEmpty() || !compressors.contains(d->format, Qt::CaseInsensitive) || itemCount() != 1)
+    return false;
+  if (item(0).name.endsWith(QLatin1String(".tar"), Qt::CaseInsensitive))
+    return true;
+  static const QStringList suffixes = {
+      QStringLiteral(".tgz"), QStringLiteral(".tpz"), QStringLiteral(".taz"), QStringLiteral(".tbz"),
+      QStringLiteral(".tbz2"), QStringLiteral(".txz"), QStringLiteral(".tzst"), QStringLiteral(".tlz")};
+  for (const QString &suffix : suffixes)
+    if (d->path.endsWith(suffix, Qt::CaseInsensitive))
+      return true;
+  return d->path.contains(QLatin1String(".tar."), Qt::CaseInsensitive);
 }
 
 int ArchiveSession::itemCount() const
@@ -1011,6 +1162,17 @@ OperationResult ArchiveSession::extract(const QVector<int> &selectedIndices,
 
   result.messages = bridgeSpec->messages();
   result.files = bridgeSpec->files();
+  result.folders = bridgeSpec->folders();
+  result.errors = bridgeSpec->errors();
+  result.wrongPassword = bridgeSpec->wrongPassword();
+  if (testMode && res == S_OK)
+  {
+    // Damage outside the item data (truncated file, bad headers) is only
+    // reported while opening; a test has to mention it as well.
+    const QStringList warnings = openWarnings();
+    result.messages = warnings + result.messages;
+    result.errors += quint64(warnings.size());
+  }
   if (res == E_ABORT)
   {
     result.canceled = true;
@@ -1018,7 +1180,15 @@ OperationResult ArchiveSession::extract(const QVector<int> &selectedIndices,
   }
   else if (res != S_OK)
   {
-    result.error = QStringLiteral("Extraction failed (%1)").arg(hrText(res));
+    result.error = QStringLiteral("Extraction failed: %1").arg(systemErrorText(res));
+    if (!result.messages.isEmpty())
+      result.error += QStringLiteral("\n\n") + summarizeMessages(result.messages);
+  }
+  else if (result.errors != 0)
+  {
+    result.error = (testMode ? QObject::tr("%1 problem(s) found in the archive:").arg(result.errors)
+                             : QObject::tr("%1 item(s) could not be extracted correctly:").arg(result.errors)) +
+                   QStringLiteral("\n\n") + summarizeMessages(result.messages);
   }
   else
   {
@@ -1026,12 +1196,8 @@ OperationResult ArchiveSession::extract(const QVector<int> &selectedIndices,
   }
 
   if (progress)
-  {
     progress->setStatus(result.canceled ? QStringLiteral("Canceled")
                                         : (result.ok ? QStringLiteral("Finished") : QStringLiteral("Failed")));
-    for (const QString &m : result.messages)
-      progress->addMessage(m);
-  }
   return result;
 }
 

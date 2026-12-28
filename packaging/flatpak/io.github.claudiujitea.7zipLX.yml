@@ -11,6 +11,8 @@ finish-args:
   - --filesystem=home
   - --filesystem=/tmp
   - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.FileManager1
+  - --talk-name=org.freedesktop.Notifications
 modules:
   - name: 7ziplx
     buildsystem: cmake-ninja

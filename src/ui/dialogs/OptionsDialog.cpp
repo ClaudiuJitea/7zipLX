@@ -1,6 +1,7 @@
 #include "OptionsDialog.h"
 #include "DialogLayout.h"
-#include "backend/MessageDialog.h"
+#include "app/FileManagerMenus.h"
+#include "backend/ArchiveTypes.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -17,6 +18,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QProcess>
+#include <QScrollArea>
+#include <QSettings>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -29,7 +32,8 @@ OptionsDialog::OptionsDialog(bool showHidden, bool showDots, bool showGrid, bool
 {
   setWindowTitle(OptionsDialog::tr("Options"));
   setWindowIcon(QIcon());
-  setMinimumSize(560, 430);
+  setMinimumSize(620, 520);
+  resize(660, 680);
   auto *layout = new QVBoxLayout(this);
   layout->setContentsMargins(24, 22, 24, 18);
   layout->setSpacing(12);
@@ -110,14 +114,14 @@ OptionsDialog::OptionsDialog(bool showHidden, bool showDots, bool showGrid, bool
   moduleCount = SevenZipEngine::instance().externalCodecModuleCount();
 #endif
   const QString modulePath = QCoreApplication::applicationDirPath() + QStringLiteral("/7z.so");
-  pluginInfo->setText(QStringLiteral(
+  pluginInfo->setText(OptionsDialog::tr(
       "<b>External 7z.so codec/format module</b><br><br>"
       "Path: <code>%1</code><br>"
       "Status: %2<br>"
       "Loaded modules: %3<br>"
-      "Registered formats (de-duplicated): %4")
+      "Archive formats: %4")
       .arg(modulePath.toHtmlEscaped(),
-           moduleCount > 0 ? QStringLiteral("loaded") : QStringLiteral("not loaded (built-in formats remain available)"),
+           moduleCount > 0 ? OptionsDialog::tr("loaded") : OptionsDialog::tr("not loaded (built-in formats remain available)"),
            QString::number(moduleCount),
            QString::number(SevenZipEngine::instance().archiveFormats().size())));
   pluginLayout->addWidget(pluginInfo);
@@ -128,23 +132,73 @@ OptionsDialog::OptionsDialog(bool showHidden, bool showDots, bool showGrid, bool
   pluginLayout->addStretch();
   tabs->addTab(plugins, OptionsDialog::tr("Plugins"));
 
-  auto *assoc = new QWidget(tabs);
+  // The longest page: it scrolls when the screen is too small for it.
+  auto *assocScroll = new QScrollArea(tabs);
+  assocScroll->setObjectName(QStringLiteral("plainContainer"));
+  assocScroll->setFrameShape(QFrame::NoFrame);
+  assocScroll->setWidgetResizable(true);
+  assocScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto *assoc = new QWidget(assocScroll);
   auto *assocLayout = new QVBoxLayout(assoc);
   assocLayout->setContentsMargins(14, 14, 14, 14);
   auto *menusGroup = new QGroupBox(OptionsDialog::tr("Right-click menus"), assoc);
   auto *menusLayout = new QVBoxLayout(menusGroup);
   menusLayout->setContentsMargins(14, 18, 14, 14);
   menusLayout->setSpacing(8);
-  m_fileManagerMenus = new QCheckBox(OptionsDialog::tr("Show 7zipLX actions on the desktop and in the file manager"), menusGroup);
-  m_fileManagerMenus->setChecked(true);
+  const QSettings settings;
+  m_fileManagerMenus = new QCheckBox(OptionsDialog::tr("Show 7zipLX actions when right-clicking files"), menusGroup);
+  m_fileManagerMenus->setObjectName(QStringLiteral("fileManagerMenus"));
+  m_fileManagerMenus->setChecked(settings.value(QStringLiteral("integration/fileManagerMenus"), true).toBool());
   menusLayout->addWidget(m_fileManagerMenus);
+  auto *managerList = new QWidget(menusGroup);
+  managerList->setObjectName(QStringLiteral("plainContainer"));
+  auto *managerLayout = new QVBoxLayout(managerList);
+  managerLayout->setContentsMargins(26, 0, 0, 0);
+  managerLayout->setSpacing(4);
+  using namespace FileManagerMenus;
+  QStringList absent;
+  for (Manager manager : managers())
+  {
+    if (!isPresent(manager))
+    {
+      absent << managerName(manager);
+      m_managers.append(nullptr);
+      m_managersBefore.append(false);
+      continue;
+    }
+    const bool system = installedSystemWide(manager);
+    QString text = managerName(manager);
+    if (system)
+      text += OptionsDialog::tr(" – provided by the package");
+    auto *box = new QCheckBox(text, managerList);
+    box->setObjectName(QStringLiteral("menus-") + managerId(manager));
+    if (manager == Manager::Thunar)
+      box->setToolTip(OptionsDialog::tr("Adds entries to Thunar's custom actions. Your own actions are kept."));
+    else if (manager == Manager::Nemo)
+      box->setToolTip(OptionsDialog::tr("Groups the actions in a 7-Zip submenu. Your own menu layout is kept."));
+    const bool on = choice(manager) != Choice::Off && (system || installedForUser(manager));
+    box->setChecked(on);
+    // The package's menus belong to every user; only Nemo's grouping is ours.
+    box->setEnabled(!system || manager == Manager::Nemo);
+    m_managers.append(box);
+    m_managersBefore.append(box->isChecked());
+    managerLayout->addWidget(box);
+  }
+  menusLayout->addWidget(managerList);
+  managerList->setEnabled(m_fileManagerMenus->isChecked());
+  connect(m_fileManagerMenus, &QCheckBox::toggled, managerList, &QWidget::setEnabled);
   auto *menusNote = new QLabel(OptionsDialog::tr(
-      "Archives get Extract Here, Extract to Folder, Extract Files… and Test; other files get "
-      "Add to Archive… and Compress to 7z / zip. On GNOME they appear under Scripts → 7zipLX; "
-      "with python3-nautilus installed, Files windows also show a 7-Zip submenu."), menusGroup);
+      "Archives get extract and test actions; other files can be compressed, hashed or listed "
+      "in a checksum file. Restart the file manager after a change.") +
+      (absent.isEmpty() ? QString()
+                        : QStringLiteral("\n\n") + OptionsDialog::tr("Also supported, but not installed here: %1.")
+                                                       .arg(absent.join(QStringLiteral(", ")))), menusGroup);
   menusNote->setWordWrap(true);
   menusNote->setObjectName(QStringLiteral("dialogSubheading"));
   menusLayout->addWidget(menusNote);
+  m_notifications = new QCheckBox(OptionsDialog::tr("Notify me when a long operation finishes in the background"), menusGroup);
+  m_notifications->setChecked(settings.value(QStringLiteral("integration/notifications"), true).toBool());
+  menusLayout->addWidget(m_notifications);
   assocLayout->addWidget(menusGroup);
 
   auto *defaultGroup = new QGroupBox(OptionsDialog::tr("Default application"), assoc);
@@ -154,12 +208,18 @@ OptionsDialog::OptionsDialog(bool showHidden, bool showDots, bool showGrid, bool
   auto *assocNote = new QLabel(OptionsDialog::tr("Open archives with 7zipLX when they are double-clicked in the file manager."), defaultGroup);
   assocNote->setWordWrap(true);
   defaultLayout->addWidget(assocNote);
-  auto *assocButton = new QPushButton(OptionsDialog::tr("Set as default for 7z and ZIP"), defaultGroup);
+  auto *assocButton = new QPushButton(OptionsDialog::tr("Open All Archive Types with 7zipLX"), defaultGroup);
   defaultLayout->addWidget(assocButton, 0, Qt::AlignLeft);
+  m_associationNote = new QLabel(defaultGroup);
+  m_associationNote->setWordWrap(true);
+  m_associationNote->setObjectName(QStringLiteral("dialogSubheading"));
+  m_associationNote->hide();
+  defaultLayout->addWidget(m_associationNote);
   assocLayout->addWidget(defaultGroup);
   assocLayout->addStretch();
   connect(assocButton, &QPushButton::clicked, this, &OptionsDialog::setDefaultAssociation);
-  tabs->addTab(assoc, OptionsDialog::tr("Integration"));
+  assocScroll->setWidget(assoc);
+  tabs->addTab(assocScroll, OptionsDialog::tr("Integration"));
 
   auto *languagePage = new QWidget(tabs);
   auto *languageForm = new QFormLayout(languagePage);
@@ -206,35 +266,43 @@ QString OptionsDialog::editorCommand() const { return m_editor->text().trimmed()
 QString OptionsDialog::diffCommand() const { return m_diff->text().trimmed(); }
 QString OptionsDialog::language() const { return m_language->currentData().toString(); }
 QString OptionsDialog::theme() const { return m_theme->currentData().toString(); }
-bool OptionsDialog::fileManagerMenus() const { return m_fileManagerMenus->isChecked(); }
-void OptionsDialog::setFileManagerMenus(bool enabled) { m_fileManagerMenus->setChecked(enabled); }
+
+bool OptionsDialog::applyIntegration()
+{
+  using namespace FileManagerMenus;
+  QSettings settings;
+  settings.setValue(QStringLiteral("integration/notifications"), m_notifications->isChecked());
+  const bool before = settings.value(QStringLiteral("integration/fileManagerMenus"), true).toBool();
+  bool changed = m_fileManagerMenus->isChecked() != before;
+  settings.setValue(QStringLiteral("integration/fileManagerMenus"), m_fileManagerMenus->isChecked());
+  const QVector<Manager> all = managers();
+  for (int i = 0; i < m_managers.size(); ++i)
+  {
+    if (!m_managers.at(i) || m_managers.at(i)->isChecked() == m_managersBefore.at(i))
+      continue;
+    setChoice(all.at(i), m_managers.at(i)->isChecked() ? Choice::On : Choice::Off);
+    changed = true;
+  }
+  return changed;
+}
 
 void OptionsDialog::setDefaultAssociation()
 {
-  const QString desktop = QStringLiteral("7ziplx.desktop");
-  QStringList failed;
-  const QStringList mimes = {
-      QStringLiteral("application/x-7z-compressed"),
-      QStringLiteral("application/zip"),
-      QStringLiteral("application/x-tar"),
-      QStringLiteral("application/gzip"),
-      QStringLiteral("application/x-xz"),
-      QStringLiteral("application/x-bzip2")};
-  for (const QString &mime : mimes)
-  {
-    if (!QProcess::startDetached(QStringLiteral("xdg-mime"), {QStringLiteral("default"), desktop, mime}))
-      failed << mime;
-  }
-  if (failed.isEmpty())
-    MessageDialog::show(this, OptionsDialog::tr("Associations"), OptionsDialog::tr("Associations"),
-                        OptionsDialog::tr("Requested default handlers. The desktop file must be installed for this to take effect."),
-                        MessageDialog::Kind::Information);
+  // xdg-mime takes every type in one call.
+  QProcess process;
+  process.start(QStringLiteral("xdg-mime"),
+                QStringList{QStringLiteral("default"), QStringLiteral("7ziplx.desktop")} + archiveMimeTypes());
+  const bool ok = process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit &&
+                  process.exitCode() == 0;
+  const bool installed = !QStandardPaths::locate(QStandardPaths::ApplicationsLocation,
+                                                 QStringLiteral("7ziplx.desktop")).isEmpty();
+  QString text;
+  if (!ok)
+    text = OptionsDialog::tr("The default application could not be changed: xdg-mime is missing or failed.");
+  else if (!installed)
+    text = OptionsDialog::tr("Done, but 7ziplx.desktop is not installed, so it has no effect until the package is.");
   else
-    MessageDialog::show(this, OptionsDialog::tr("Associations"), OptionsDialog::tr("Associations"),
-                        OptionsDialog::tr("Could not run xdg-mime for: %1").arg(failed.join(QStringLiteral(", "))),
-                        MessageDialog::Kind::Warning);
-}
-
-void OptionsDialog::browseTranslations()
-{
+    text = OptionsDialog::tr("Done. Archives now open with 7zipLX.");
+  m_associationNote->setText(text);
+  m_associationNote->show();
 }
